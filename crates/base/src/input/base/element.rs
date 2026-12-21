@@ -6057,15 +6057,12 @@ mod tests {
 
     impl Render for DecorationHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(gutter_icon_in_the_atlas())
-                .child(match self.1 {
-                    Some(gap) => Editor::new(&self.0)
-                        .with_line_number_renderer(MeasuredLineNumbers(gap))
-                        .into_any_element(),
-                    None => Editor::new(&self.0).into_any_element(),
-                })
+            div().size_full().child(match self.1 {
+                Some(gap) => Editor::new(&self.0)
+                    .with_line_number_renderer(MeasuredLineNumbers(gap))
+                    .into_any_element(),
+                None => Editor::new(&self.0).into_any_element(),
+            })
         }
     }
 
@@ -6075,6 +6072,7 @@ mod tests {
         wrap: bool,
     ) -> (Entity<EditorState>, gpui::WindowHandle<DecorationHarness>) {
         cx.update(crate::init);
+        cx.set_asset_source(GutterIconAsset);
         let mut editor = None;
         let window = cx.open_window(size(px(240.), px(140.)), |window, cx| {
             let state = cx.new(|cx| {
@@ -6095,26 +6093,19 @@ mod tests {
         gpui::green()
     }
 
-    fn gutter_icon_in_the_atlas() -> impl IntoElement {
-        gpui::canvas(
-            |_, _, _| {},
-            |_, _, window, cx| {
-                for (width, height) in (1..=128).flat_map(|side| {
-                    [(side, side), (side, side + 1), (side + 1, side)]
-                }) {
-                    let side = |side: i32| px(side as f32 / window.scale_factor());
-                    let _ = window.paint_svg(
-                        Bounds::new(point(px(0.), px(0.)), size(side(width), side(height))),
-                        GUTTER_ICON_PATH.into(),
-                        Some(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#),
-                        gpui::TransformationMatrix::default(),
-                        gpui::transparent_black(),
-                        cx,
-                    );
-                }
-            },
-        )
-        .absolute()
+    /// Serves the gutter icon by path, as an app's assets would.
+    struct GutterIconAsset;
+
+    impl gpui::AssetSource for GutterIconAsset {
+        fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+            Ok((path == GUTTER_ICON_PATH).then_some(std::borrow::Cow::Borrowed(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#,
+            )))
+        }
+
+        fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+            Ok(Vec::new())
+        }
     }
 
     fn painted_gutter_icons(window: &Window) -> Vec<Bounds<Pixels>> {

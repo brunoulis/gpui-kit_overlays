@@ -1697,21 +1697,19 @@ mod tests {
                 }),
             )
         });
-        cx.draw(
-            point(px(0.), px(0.)),
-            AvailableSpace::min_size(),
-            move |_, _| action_probe.into_any_element(),
-        );
-        cx.draw(
-            point(px(0.), px(0.)),
-            AvailableSpace::min_size(),
-            move |_, _| plain_probe.into_any_element(),
-        );
-        cx.draw(
-            point(px(0.), px(0.)),
-            AvailableSpace::min_size(),
-            move |_, _| global_probe.into_any_element(),
-        );
+        // GPUI main hovers an element that appears under a still cursor, and a
+        // hovered item selects itself; keep the probes away from the test
+        // cursor so only the callbacks below select.
+        let probe_origin = point(px(0.), px(2000.));
+        cx.draw(probe_origin, AvailableSpace::min_size(), move |_, _| {
+            action_probe.into_any_element()
+        });
+        cx.draw(probe_origin, AvailableSpace::min_size(), move |_, _| {
+            plain_probe.into_any_element()
+        });
+        cx.draw(probe_origin, AvailableSpace::min_size(), move |_, _| {
+            global_probe.into_any_element()
+        });
         let action_width = action_width.get().unwrap();
         let plain_width = plain_width.get().unwrap();
         let global_width = global_width.get().unwrap();
@@ -1724,6 +1722,9 @@ mod tests {
             "the app-level fallback binding should add a visible Kbd ({global_width:?} vs {plain_width:?})",
         );
 
+        // The probes replaced the window's frame; draw the harness again so
+        // the actions below dispatch through the command's own handlers.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state.set_query("needle", window, cx);
