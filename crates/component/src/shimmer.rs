@@ -354,10 +354,6 @@ impl ShimmerGlyphs {
                 line_origin.y += wrapped_line.size(line_height).height;
             }
         };
-        // GPUI Fast keeps the layer bounds to record scroll layers.
-        #[cfg(feature = "gpui-fast")]
-        window.paint_layer(bounds, paint);
-        #[cfg(not(feature = "gpui-fast"))]
         window.paint_layer(paint);
     }
 }

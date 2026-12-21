@@ -976,20 +976,10 @@ mod tests {
 
     /// A list that fits on neither side of its trigger is shortened to the
     /// room on the side with more of it, and stays there instead of being
-    /// pushed over the trigger: the window's with the default backend, the
-    /// room beyond it with GPUI Fast (a 500px tall screen with the window
-    /// 100px down it).
+    /// pushed over the trigger: the window's.
     #[gpui::test]
     fn a_list_without_room_on_either_side_is_shortened_beside_its_trigger(cx: &mut TestAppContext) {
         assert_list_is_shortened_beside_its_trigger(true, cx);
-    }
-
-    /// With popups kept in their windows, the room beyond the window is not
-    /// the list's even where the platform could show it there.
-    #[cfg(feature = "gpui-fast")]
-    #[gpui::test]
-    fn a_list_kept_in_its_window_is_shortened_to_the_window(cx: &mut TestAppContext) {
-        assert_list_is_shortened_beside_its_trigger(false, cx);
     }
 
     fn assert_list_is_shortened_beside_its_trigger(beyond_window: bool, cx: &mut TestAppContext) {
@@ -1028,18 +1018,7 @@ mod tests {
         let select = select_slot.take();
         let state = select.unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let bottom_limit = if cfg!(feature = "gpui-fast") {
-            #[cfg(feature = "gpui-fast")]
-            cx.update(|window, _| {
-                window.simulate_popup_room(Some(Bounds::new(
-                    point(px(-200.), px(-100.)),
-                    size(px(1200.), px(500.)),
-                )))
-            });
-            px(if beyond_window { 400. - 8. } else { 300. - 8. })
-        } else {
-            px(300. - 8.)
-        };
+        let bottom_limit = px(300. - 8.);
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         state.update(cx, |state, cx| state.set_open(true, cx));
@@ -1107,19 +1086,16 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "gpui-fast"))]
     type PaintProbe = std::rc::Rc<
         std::cell::RefCell<Vec<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)>>,
     >;
 
-    #[cfg(not(feature = "gpui-fast"))]
     #[derive(Clone)]
     struct PaintedItem {
         title: gpui::SharedString,
         probe: PaintProbe,
     }
 
-    #[cfg(not(feature = "gpui-fast"))]
     impl crate::searchable_list::SearchableListItem for PaintedItem {
         type Value = gpui::SharedString;
 
@@ -1150,13 +1126,11 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "gpui-fast"))]
     struct PaintedSelect {
         state: gpui::Entity<SelectState<SearchableVec<PaintedItem>>>,
         at_bottom: bool,
     }
 
-    #[cfg(not(feature = "gpui-fast"))]
     impl gpui::Render for PaintedSelect {
         fn render(
             &mut self,
@@ -1175,7 +1149,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "gpui-fast"))]
     #[gpui::test]
     fn the_popup_clips_the_virtual_list_overdraw(cx: &mut TestAppContext) {
         use std::{cell::RefCell, rc::Rc};
@@ -1641,65 +1614,6 @@ mod tests {
                 assert_eq!(list.selected_index(), Some(IndexPath::new(2)));
             })
         });
-    }
-
-    /// A page holding a select under retained views.
-    #[cfg(feature = "gpui-fast")]
-    mod retained {
-        use std::{cell::Cell, rc::Rc};
-
-        use gpui::{
-            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-            TestAppContext, Window, div, px,
-        };
-
-        use crate::{
-            searchable_list::SearchableVec,
-            select::{Select, SelectState},
-        };
-
-        /// A page that shows a select and what it selected, counting its
-        /// renders.
-        struct Page {
-            state: Entity<SelectState<SearchableVec<&'static str>>>,
-            renders: Rc<Cell<usize>>,
-        }
-
-        impl Render for Page {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.renders.set(self.renders.get() + 1);
-                let selected = self.state.read(cx).selected_index(cx);
-                div()
-                    .w(px(240.))
-                    .child(Select::new(&self.state))
-                    .child(format!("{selected:?}"))
-            }
-        }
-
-        /// Drawing a select again changes nothing in it: the page around it,
-        /// which reads its selection, is not built again for it.
-        #[gpui::test]
-        fn drawing_a_select_again_leaves_the_page_around_it_retained(cx: &mut TestAppContext) {
-            cx.update(crate::init);
-            let renders = Rc::new(Cell::new(0));
-            let (_, cx) = cx.add_window_view({
-                let renders = renders.clone();
-                move |window, cx| {
-                    let items = SearchableVec::new(vec!["Rust", "Go", "C++"]);
-                    Page {
-                        state: cx.new(|cx| SelectState::new(items, None, window, cx)),
-                        renders,
-                    }
-                }
-            });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let rendered = renders.get();
-            for _ in 0..3 {
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-            }
-            assert_eq!(renders.get(), rendered, "the page was built again");
-        }
     }
 
     #[derive(Clone)]

@@ -7,7 +7,6 @@ Diff 占据主要工作区。提交正文默认收起，可通过标题后的展
 ```sh
 cargo run -p example-tig -- .
 cargo run -p example-tig -- /path/to/repository
-cargo run -p example-tig --features gpui-fast -- .
 ```
 
 Git 必须在 PATH 中。路径参数默认为当前目录，也可以指向工作区内的目录或裸仓库。

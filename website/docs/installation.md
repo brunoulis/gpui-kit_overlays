@@ -106,4 +106,4 @@ This makes your running app much smoother during development, at the cost of a s
 ## Optional configurations
 
 - **Wayland-only Linux builds:** Linux enables both Wayland and X11 by default. To drop the `libxkbcommon-x11` runtime requirement while keeping components and icons, set `gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }` (add `"x11"` back later if needed).
-- **GPUI Fast backend, `gpui-pre`, and direct GPUI dependencies:** see [FAQ](./faq.md#configuring-gpui-fast) for enabling `gpui-fast`, why the upstream snapshot is named `gpui-pre`, and direct-GPUI macOS `font-kit` setup.
+- **`gpui-pre` and direct GPUI dependencies:** see [FAQ](./faq.md) for why the upstream snapshot is named `gpui-pre`, and direct-GPUI macOS `font-kit` setup.

@@ -307,7 +307,7 @@ The `Icon` element does not include SVG files by default. You need to:
 
 ## Dependencies
 
-- GPUI: Exact version-aligned official GPUI crates, with optional GPUI Fast
+- GPUI: Exact version-aligned official GPUI crates
 - Tree-sitter: For syntax highlighting
 - Ropey: Rope data structure for text, and `RopeExt` trait with more features.
 - Markdown rendering: `markdown` crate
@@ -318,10 +318,10 @@ The `Icon` element does not include SVG files by default. You need to:
 ## Release Requirements
 
 - Pin the official GPUI core, platform, web, sum tree and HTTP packages to
-  matching exact versions, and refresh Cargo.lock. Check Fast and the exact
+  matching exact versions, and refresh Cargo.lock. Check the exact
   snapshot macro/transport compatibility pins separately, including the
   separately versioned reqwest fork.
-- Compile the default and `gpui-fast` configurations, and check public API
+- Compile the default configuration, and check public API
   compatibility against the previous release. Patch releases may include
   behavior changes, but must not require existing Rust consumers to change
   signatures, imports, exhaustive struct literals or associated-type bounds.

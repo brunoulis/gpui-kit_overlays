@@ -55,8 +55,7 @@ features to skip the styled layers:
 gpui-kit = { version = "1", default-features = false, features = ["gpui-pre"] }
 ```
 
-With default features off, enable one GPUI engine: `gpui-pre` (upstream GPUI)
-or `gpui-fast`.
+With default features off, enable the `gpui-pre` GPUI engine (upstream GPUI).
 
 If Cargo reports incompatible GPUI types, check whether your application pulls
 GPUI in from somewhere other than `gpui-kit`.

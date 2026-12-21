@@ -259,4 +259,4 @@ impl Render for Settings {
 - **Pick ready-made controls:** explore the [GPUI Component catalog](../component/index.md) and [Icons & Assets](./assets.md).
 - **Structure a real app:** read the [Design Guides](./design-guides.md) and [Organize large applications by capability](./coding-guides.md#organize-large-applications-by-capability).
 - **Test and ship:** check [Testing](./test.md), [Accessibility](./accessibility.md), and [Packaging](./packaging.md).
-- **Alternative backends & direct GPUI:** see [FAQ](./faq.md#configuring-gpui-fast) for the optional `gpui-fast` backend, `gpui-pre`, and direct-GPUI macOS `font-kit` setup.
+- **Direct GPUI:** see [FAQ](./faq.md) for `gpui-pre` and direct-GPUI macOS `font-kit` setup.

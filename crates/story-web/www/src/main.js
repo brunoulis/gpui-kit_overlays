@@ -100,7 +100,7 @@ function watchHostTheme(wasm, applied) {
 // drawn larger than the canvas while pointer events stay in CSS pixels, and
 // clicks land up and to the left of what is drawn (#3950).
 //
-// Mirror the check GPUI Fast applies (longbridge/gpui-fast#143): keep the
+// Mirror the check GPUI forks apply: keep the
 // browser's exact size when it agrees with the CSS content box scaled by
 // `devicePixelRatio`, and otherwise derive it from the content box. Remove
 // this once the GPUI web platform the docs use carries that fix.

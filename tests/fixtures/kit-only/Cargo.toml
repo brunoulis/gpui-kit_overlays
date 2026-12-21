@@ -12,4 +12,3 @@ gpui-kit = { path = "../../../crates/kit", default-features = false, features = 
 [features]
 default = ["official"]
 official = ["gpui-kit/gpui-pre"]
-fast = ["gpui-kit/gpui-fast"]

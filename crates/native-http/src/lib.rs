@@ -1,14 +1,11 @@
 //! HTTP wiring shared by the native gallery and the Base examples.
 //!
 //! A reqwest transport implementing the selected GPUI backend's `HttpClient`
-//! trait, so the native examples fetch images on official GPUI and GPUI Fast
+//! trait, so the native examples fetch images on official GPUI
 //! without depending on any snapshot crate.
 #![cfg(not(target_family = "wasm"))]
 
-#[cfg(not(feature = "gpui-fast"))]
 use gpui::http_client;
-#[cfg(feature = "gpui-fast")]
-use gpui_fast::http_client;
 
 mod reqwest_client;
 

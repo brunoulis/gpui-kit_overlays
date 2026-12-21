@@ -238,8 +238,7 @@ impl<D: TableDelegate> Element for TableRowCells<D> {
     ) -> Self::PrepaintState {
         // Build cell elements inside `view.update`, then release the entity
         // lease before laying out and prepainting cells so nested elements can
-        // safely read `TableState` and `gpui-fast` tracks layout outside the
-        // entity update scope.
+        // safely read `TableState`.
         let mut pending: SmallVec<[(AnyElement, Pixels, Pixels); 32]> = SmallVec::new();
         let scroll_offset_x = self.view.update(cx, |table, cx| {
             let visible_cols = table.visible_body_cols(self.scrollable_cols.clone(), window, cx);

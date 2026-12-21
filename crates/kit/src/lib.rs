@@ -42,9 +42,6 @@
 //! }
 //! ```
 //!
-//! Enable `gpui-fast` to select GPUI Fast for the core, platform, and enabled
-//! layers without changing imports. Upstream remains the default backend.
-//!
 //! See [`component`] for the same program with the styled component library.
 
 /// Defines unit actions without requiring consumers to depend on GPUI under the
@@ -100,15 +97,12 @@ macro_rules! actions {
 //
 // With test-support, the glob below includes GPUI's test macro. Test modules
 // should import their Kit types explicitly to avoid shadowing Rust's #[test].
-#[cfg(not(feature = "gpui-fast"))]
 pub use ::gpui::*;
-#[cfg(feature = "gpui-fast")]
-pub use ::gpui_fast::*;
 
 // Kit-only consumers must keep facade-aware macro paths on either backend.
 // `gpui_macros` is the `gpui-pre-macros` snapshot, whose expansion names GPUI
 // through this crate; official `gpui-macros` emits `::gpui::`, which binds to
-// the official crate even when the Kit is built on GPUI Fast.
+// the official crate.
 #[cfg(any(feature = "inspector", debug_assertions))]
 pub use gpui_macros::derive_inspector_reflection;
 pub use gpui_macros::{
@@ -129,18 +123,10 @@ pub use crate as gpui;
 /// `#[derive(IntoElement)]` after `use gpui_kit::prelude::*;` uses the Kit's
 /// facade-aware macro while the traits stay GPUI's.
 pub mod prelude {
-    #[cfg(not(feature = "gpui-fast"))]
     pub use ::gpui::prelude::*;
-    #[cfg(feature = "gpui-fast")]
-    pub use ::gpui_fast::prelude::*;
 
     pub use crate::{IntoElement, Render, VisualContext};
 }
-
-/// Whether this build selected GPUI Fast. Crates layered on the Kit that keep
-/// a backend feature of their own check it at compile time to stay in step.
-#[doc(hidden)]
-pub const GPUI_FAST: bool = cfg!(feature = "gpui-fast");
 
 /// UI integration testing: render real components in headless windows, dispatch
 /// pointer and keyboard events, and assert state, focus, layout and callbacks.
@@ -152,19 +138,9 @@ pub mod test;
 pub mod driver;
 
 pub use ::gpui_base as base;
-#[cfg(all(
-    not(any(target_os = "ios", target_os = "android")),
-    feature = "gpui-fast"
-))]
-pub use ::gpui_fast_platform as platform;
-#[cfg(all(target_family = "wasm", feature = "gpui-fast"))]
-pub use ::gpui_fast_web as web;
-#[cfg(all(
-    not(any(target_os = "ios", target_os = "android")),
-    not(feature = "gpui-fast")
-))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use ::gpui_platform as platform;
-#[cfg(all(target_family = "wasm", not(feature = "gpui-fast")))]
+#[cfg(target_family = "wasm")]
 pub use ::gpui_web as web;
 pub use gpui_base::is_mobile;
 

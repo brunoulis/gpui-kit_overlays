@@ -520,11 +520,10 @@ struct RetainedLayout {
 /// item out a second time to measure it — the other node's measurement (or a
 /// sizing probe's) is written into that shared layout, and the node that
 /// paints takes it over with sizes Taffy no longer measures again: the text
-/// is painted wrapped for another width (#4368). GPUI Fast carries a
-/// measurement over only to a node keyed by the element tree, never to one
-/// laid out during prepaint, where `uniform_list` lays out the items it
-/// paints; it still relies on this hand-over across frames.
-const HAND_OVER_SHAPED_TEXT: bool = cfg!(feature = "gpui-fast");
+/// is painted wrapped for another width (#4368).
+///
+/// The hand-over stays off: the engine carries measurements over itself.
+const HAND_OVER_SHAPED_TEXT: bool = false;
 
 thread_local! {
     static RETAINED_LAYOUTS: RefCell<HashMap<usize, RetainedLayout>> = RefCell::new(HashMap::new());

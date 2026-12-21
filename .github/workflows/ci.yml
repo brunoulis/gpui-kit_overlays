@@ -94,14 +94,10 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: script/bootstrap
       # Lints every member and, as a side effect, type-checks the example
-      # crates that the `test` job leaves out. The WebView example enables
-      # `gpui-kit/gpui-fast`, which feature unification would spread to every
-      # member, so it is linted on its own. `gpui-component-story/driver`
+      # crates that the `test` job leaves out. `gpui-component-story/driver`
       # brings `gpui_kit::driver` into the same build.
       - name: Lint
-        run: cargo clippy --workspace --exclude gpui-shell --exclude webview --features gpui-component-story/driver --locked -- --deny warnings
-      - name: Lint WebView (GPUI Fast)
-        run: cargo clippy -p gpui-webview -p webview --features gpui-kit/gpui-fast,gpui-webview/gpui-fast --locked -- --deny warnings
+        run: cargo clippy --workspace --exclude gpui-shell --features gpui-component-story/driver --locked -- --deny warnings
       # The `driver` feature's dependencies must not reach applications that
       # leave it off.
       - name: Driver adds no dependencies when off
@@ -166,8 +162,7 @@ jobs:
       # most of the warm-cache build time; the `lint` job type-checks them
       # instead. Leaving them out changes no crate's feature set. The recipes
       # crate stays in: its tests are what certify the documentation's code.
-      # `gpui-webview`'s tests cover GPUI Fast composition, so the GPUI Fast
-      # job runs them; the `webview-gpui-pre` job lints the gpui-pre build.
+      # The `webview-gpui-pre` job lints the gpui-pre build of `gpui-webview`.
       # `jq -j` writes the list as one line with no newline at all: on Windows
       # `jq` emits CRLF, and a `\r` left on a name breaks `--exclude`.
       - name: Leave the example crates to the lint job
@@ -176,7 +171,7 @@ jobs:
             ((.workspace_root | gsub("\\\\"; "/")) + "/examples/") as $examples
             | .packages[]
             | select((((.manifest_path | gsub("\\\\"; "/")) | startswith($examples))
-                and .name != "gpui-kit-recipes") or .name == "gpui-webview")
+                and .name != "gpui-kit-recipes"))
             | "--exclude \(.name) "')
           echo "TEST_EXCLUDES=$excludes" >> "$GITHUB_ENV"
       # `gpui-component-story/test-support` turns on `gpui-kit/test-support`, so
@@ -231,54 +226,6 @@ jobs:
             --config 'profile.dev.package.gpui-kit.debug-assertions=false' \
             | grep -F '"ok":true'
 
-  gpui-fast:
-    name: GPUI Fast (${{ matrix.run_on }})
-    needs: checks
-    # Runs unless Checks found a documentation-only pull request; a failing
-    # spell check does not hold back the build feedback.
-    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Pull requests build on Linux only; see the `test` job.
-        run_on: ${{ fromJSON(github.event_name == 'pull_request'
-          && '["ubuntu-latest"]'
-          || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.run_on }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-shared-key: gpui-fast
-      - uses: rui314/setup-mold@v1
-      - name: Install system dependencies
-        if: ${{ matrix.run_on != 'windows-latest' }}
-        run: script/bootstrap
-      - name: Test GPUI Fast facade and UI integration
-        run: cargo test -p gpui-kit --features gpui-fast,test-support,driver --locked
-      - name: Test the standalone Fast Kit-only consumer
-        run: |
-          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-          cp Cargo.lock tests/fixtures/kit-only/Cargo.lock
-          cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml --no-default-features --features fast
-      - name: Test Component with GPUI Fast
-        run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
-      # The headless UI integration tests run on gpui-pre in the `test` job;
-      # this runs them on Fast too, where focus and redraw differ. The skipped
-      # test fails on Fast on main as well (a hovered row's content keeps
-      # `foreground`) and is left out until that is fixed.
-      - name: Test Component's UI integration with GPUI Fast
-        run: >-
-          cargo test -p gpui-component --no-default-features --features gpui-fast
-          --test integration --locked --
-          --skip accent_fill_rows::searchable_list_cursor_and_hover_rows_use_accent_foreground
-      - name: Test WebView
-        run: cargo test -p gpui-webview --features gpui-fast,gpui-kit/gpui-fast --locked
-
   # `gpui-webview` defaults to gpui-pre, where the native view is attached to
   # the window directly; this keeps that build compiling on every platform.
   webview-gpui-pre:
@@ -308,28 +255,6 @@ jobs:
         run: script/bootstrap
       - name: Lint WebView on gpui-pre
         run: cargo clippy -p gpui-webview --all-targets --locked -- --deny warnings
-
-  gpui-fast-web:
-    name: GPUI Fast (WebAssembly)
-    needs: checks
-    # Runs unless Checks found a documentation-only pull request; a failing
-    # spell check does not hold back the build feedback.
-    if: ${{ !cancelled() && needs.checks.outputs.rust != 'false' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          # Newer nightly (2026-11-01) regresses recursive Task async-drop
-          # queries (E0391), including a standalone non-GPUI reproducer.
-          toolchain: nightly-2026-10-31
-          target: wasm32-unknown-unknown
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-shared-key: gpui-fast-web
-      - name: Install system dependencies
-        run: script/bootstrap
-      - name: Check GPUI Fast WebAssembly
-        run: cargo check -p gpui-kit --features gpui-fast --target wasm32-unknown-unknown --locked
 
   tree-sitter-web:
     name: Tree-sitter (WebAssembly)

@@ -1,8 +1,7 @@
 //! Popup layers that extend past their window.
 //!
-//! With GPUI Fast, a `deferred` layer can be shown beyond its window where the
-//! platform can draw there; its input, focus and accessibility stay the
-//! window's. The default engine cannot, and the layer stays in the window.
+//! A `deferred` layer stays in its window: the default engine cannot show it
+//! beyond, and its input, focus and accessibility stay the window's.
 //!
 //! An application that must keep its popups inside their windows turns this
 //! off with [`set_popups_beyond_window`].
@@ -16,8 +15,8 @@ impl Global for PopupsBeyondWindow {}
 /// Whether menus, popovers, tooltips and other anchored popups may extend past
 /// their window. `true` unless the application turned it off.
 ///
-/// This is the application's choice, not whether the popups can: only GPUI
-/// Fast shows them beyond a window, and only on platforms that support it.
+/// This is the application's choice, not whether the popups can: the default
+/// engine keeps them in their window.
 pub fn popups_beyond_window(cx: &App) -> bool {
     cx.try_global::<PopupsBeyondWindow>()
         .is_none_or(|setting| setting.0)
@@ -42,16 +41,6 @@ pub(crate) trait ExtendBeyondWindow {
 }
 
 impl ExtendBeyondWindow for Deferred {
-    #[cfg(feature = "gpui-fast")]
-    fn extend_beyond_window(self, cx: &App) -> Self {
-        if popups_beyond_window(cx) {
-            self.beyond_window()
-        } else {
-            self
-        }
-    }
-
-    #[cfg(not(feature = "gpui-fast"))]
     fn extend_beyond_window(self, _: &App) -> Self {
         self
     }
@@ -59,14 +48,6 @@ impl ExtendBeyondWindow for Deferred {
 
 /// While a layer shown beyond its window prepaints: the area it may be placed
 /// in, in window coordinates. `None` for a layer in the window.
-#[cfg(feature = "gpui-fast")]
-pub(crate) fn beyond_window_area(window: &Window) -> Option<Bounds<Pixels>> {
-    window.beyond_window_area()
-}
-
-/// While a layer shown beyond its window prepaints: the area it may be placed
-/// in, in window coordinates. `None` for a layer in the window.
-#[cfg(not(feature = "gpui-fast"))]
 pub(crate) fn beyond_window_area(_: &Window) -> Option<Bounds<Pixels>> {
     None
 }

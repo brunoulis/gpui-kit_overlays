@@ -4,8 +4,6 @@
 //! every component, so these are modules of one.
 
 // GPUI's derive macros name `::gpui`, which only a crate-root alias redirects.
-#[cfg(feature = "gpui-fast")]
-extern crate gpui_fast as gpui;
 
 mod accent_fill_rows;
 mod base_compat;

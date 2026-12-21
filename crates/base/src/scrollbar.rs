@@ -1747,10 +1747,6 @@ impl Element for Scrollbar {
                             fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
                         );
                     };
-                    // GPUI Fast keeps the layer bounds to record scroll layers.
-                    #[cfg(feature = "gpui-fast")]
-                    window.paint_layer(hitbox_bounds, paint);
-                    #[cfg(not(feature = "gpui-fast"))]
                     window.paint_layer(paint);
 
                     window.on_mouse_event({

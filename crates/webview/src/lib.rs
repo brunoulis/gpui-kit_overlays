@@ -1,18 +1,11 @@
 extern crate gpui_kit as gpui;
 
-#[cfg(all(feature = "gpui-fast", target_os = "macos"))]
-mod composition;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
-
-#[cfg(all(feature = "gpui-fast", target_os = "macos"))]
-use composition::NativeWebViewSurface;
-#[cfg(all(feature = "gpui-fast", target_os = "linux"))]
-use linux::NativeWebViewSurface;
 
 use std::{cell::Cell, ops::Deref, rc::Rc};
 
@@ -22,21 +15,6 @@ use gpui::{
     App, Bounds, ContentMask, DismissEvent, Element, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hitbox, InteractiveElement, IntoElement, LayoutId, MouseDownEvent,
     ParentElement as _, Pixels, Render, Size, Style, Styled as _, Window, canvas, div,
-};
-
-// `gpui-kit` selects the GPUI backend; this crate's `gpui-fast` feature only follows it, so
-// the two must agree. A mismatch would otherwise keep the gpui-pre attachment on GPUI Fast.
-const _: () = {
-    assert!(
-        !gpui::GPUI_FAST || cfg!(feature = "gpui-fast"),
-        "gpui-kit is built with `gpui-fast`, but gpui-webview is not: enable the \
-         `gpui-webview/gpui-fast` feature so the WebView uses GPUI Fast's window composition"
-    );
-    assert!(
-        gpui::GPUI_FAST || !cfg!(feature = "gpui-fast"),
-        "gpui-webview is built with `gpui-fast`, but gpui-kit is not: enable the \
-         `gpui-kit/gpui-fast` feature, which selects the GPUI backend"
-    );
 };
 
 /// An owned, UI-thread-local handle to the raw wry webview.
@@ -56,9 +34,7 @@ impl WebViewHandle {
 
 /// A webview based on wry WebView.
 ///
-/// With the `gpui-fast` feature, macOS and Linux host the native view in a window
-/// composition surface, so deferred GPUI overlays render above the page. Without it, the
-/// native view covers GPUI content in its bounds. On Windows it can still clip to its
+/// The native view covers GPUI content in its bounds. On Windows it can still clip to its
 /// container; elsewhere it extends past a container that clips it.
 ///
 /// [experimental]
@@ -73,8 +49,6 @@ pub struct WebView {
     geometry_failed: Cell<bool>,
     #[cfg(target_os = "windows")]
     clip: windows::NativeClip,
-    #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-    composition: Option<NativeWebViewSurface>,
     /// The GPUI scale factor the page zoom was last matched to.
     #[cfg(target_os = "linux")]
     scale_factor: Cell<f32>,
@@ -97,10 +71,6 @@ pub struct WebView {
 impl Drop for WebView {
     fn drop(&mut self) {
         self.hide();
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-        if let Some(surface) = self.composition.take() {
-            surface.release(self.webview.clone());
-        }
     }
 }
 
@@ -109,14 +79,6 @@ impl WebView {
     pub fn new(webview: wry::WebView, window: &mut Window, cx: &mut App) -> Self {
         let _ = webview.set_bounds(Rect::default());
 
-        #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
-        let composition = match NativeWebViewSurface::new(&webview, window, cx) {
-            Ok(surface) => Some(surface),
-            Err(error) => {
-                log::warn!("WebView composition unavailable: {error:#}");
-                None
-            }
-        };
         #[cfg(target_os = "linux")]
         let origin = Rc::new(Cell::new(gpui::Point::default()));
         let focus_handle = cx.focus_handle();
@@ -141,10 +103,7 @@ impl WebView {
                 }
             })
         });
-        // Composition already dispatches clicks on native views to GPUI.
-        #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
-        let forward_input = composition.is_none();
-        #[cfg(all(not(feature = "gpui-fast"), target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         let forward_input = true;
         #[cfg(target_os = "macos")]
         let _page_clicks =
@@ -173,10 +132,6 @@ impl WebView {
             #[cfg(target_os = "windows")]
             clip: windows::NativeClip::default(),
             webview,
-            #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
-            composition,
-            #[cfg(all(feature = "gpui-fast", target_os = "linux"))]
-            composition: None,
             #[cfg(target_os = "linux")]
             scale_factor: Cell::new(window.scale_factor()),
             #[cfg(target_os = "linux")]
@@ -194,8 +149,7 @@ impl WebView {
     ///
     /// On Linux the window must run on X11 or XWayland: start the application with
     /// `gpui_kit::platform::linux(WindowingModes::X11)`. A Wayland window returns an error.
-    /// This also initializes GTK and drives its main loop from GPUI. With the `gpui-fast` feature,
-    /// the webview is built in a window composition surface so GPUI overlays can render above it.
+    /// This also initializes GTK and drives its main loop from GPUI.
     pub fn build(
         builder: wry::WebViewBuilder,
         window: &mut Window,
@@ -206,19 +160,6 @@ impl WebView {
             let parent = linux::X11Parent::new(window)?;
             linux::ensure_gtk(cx)?;
 
-            #[cfg(feature = "gpui-fast")]
-            match NativeWebViewSurface::new(window, cx) {
-                Ok(surface) => {
-                    let webview = builder.build_as_child(&surface.parent()?)?;
-                    linux::disable_feedback_sounds(&webview);
-                    let mut this = Self::new(webview, window, cx);
-                    linux::detach_when_window_closes(&this.webview, window, cx);
-                    this.composition = Some(surface);
-                    return Ok(this);
-                }
-                Err(error) => log::warn!("WebView composition unavailable: {error:#}"),
-            }
-
             let webview = builder.build_as_child(&parent)?;
             linux::disable_feedback_sounds(&webview);
             webview
@@ -227,21 +168,11 @@ impl WebView {
         let webview = builder.build_as_child(&*window)?;
 
         let this = Self::new(webview, window, cx);
-        // Without a composition surface the view is a direct child of the GPUI window.
-        #[cfg(all(feature = "gpui-fast", target_os = "linux"))]
-        linux::detach_when_window_closes(&this.webview, window, cx);
         Ok(this)
     }
 
     /// Set window-relative bounds, including offscreen loading bounds.
-    /// With window composition, position the managed container and its child together.
     pub fn set_bounds(&self, bounds: Rect) -> wry::Result<()> {
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-        if let Some(surface) = &self.composition {
-            return surface
-                .set_bounds(&self.webview, bounds)
-                .map_err(|error| wry::Error::Io(std::io::Error::other(error)));
-        }
         #[cfg(target_os = "windows")]
         self.clip
             .clear(&self.webview)
@@ -251,7 +182,7 @@ impl WebView {
 
     /// Apply full document bounds and an inherited clip without changing the DOM viewport.
     /// Empty clips hide the native surface while preserving the loaded document.
-    /// Partial clipping is supported on Windows and with native window composition.
+    /// Partial clipping is supported on Windows.
     /// Otherwise, the native view takes the full document bounds and extends past the clip.
     pub fn set_geometry(
         &self,
@@ -261,20 +192,6 @@ impl WebView {
         let visible = document.intersect(&clip);
         if visible.is_empty() || !self.visible.get() {
             self.set_native_visible(false)?;
-            #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-            if let Some(surface) = &self.composition {
-                // Hidden preparation still gives WebKit its real layout width.
-                if self.visible.get() && !document.is_empty() {
-                    surface.set_geometry(&self.webview, document, document)?;
-                }
-            }
-            return Ok(());
-        }
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-        if let Some(surface) = &self.composition {
-            surface.set_geometry(&self.webview, document, visible)?;
-            surface.set_visible(true)?;
-            self.webview.set_visible(true)?;
             return Ok(());
         }
         #[cfg(target_os = "windows")]
@@ -307,12 +224,6 @@ impl WebView {
     // visibility preference, so prepaint can retry when the view becomes unclipped.
     fn set_native_visible(&self, visible: bool) -> wry::Result<()> {
         self.webview.set_visible(visible)?;
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-        if let Some(surface) = &self.composition {
-            surface
-                .set_visible(visible)
-                .map_err(|error| wry::Error::Io(std::io::Error::other(error)))?;
-        }
         Ok(())
     }
 
@@ -562,26 +473,13 @@ impl Element for WebViewElement {
         }
 
         let parent = self.parent.read(cx);
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
-        if let Some(surface) = &parent.composition {
-            surface.set_scale_factor(window.scale_factor());
-        }
         #[cfg(target_os = "linux")]
         if parent.scale_factor.replace(window.scale_factor()) != window.scale_factor() {
             linux::match_scale_factor(&parent.webview, window.scale_factor(), parent.zoom.get());
         }
         #[cfg(target_os = "linux")]
         parent.origin.set(bounds.origin);
-        // While a GPUI Fast scroll layer paints, the content mask also covers the overscan
-        // painted around its viewport; the native view must stay inside the viewport.
-        #[cfg(feature = "gpui-fast")]
-        let clip = window.surface_clip();
-        #[cfg(not(feature = "gpui-fast"))]
         let clip = window.content_mask().bounds;
-        // The Windows web view is a child window, not a composition surface, so a composited
-        // scroll frame would leave it in place unless its container keeps prepainting it.
-        #[cfg(all(feature = "gpui-fast", target_os = "windows"))]
-        window.note_native_view_placement();
         if let Err(error) = parent.set_geometry(bounds, clip) {
             if !parent.geometry_failed.replace(true) {
                 log::warn!("WebView geometry update failed: {error:#}");

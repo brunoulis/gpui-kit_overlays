@@ -13,4 +13,3 @@ gpui-kit-native-http = { path = "../../crates/native-http" }
 workspace = true
 
 [features]
-gpui-fast = ["gpui-kit/gpui-fast", "gpui-kit-native-http/gpui-fast"]

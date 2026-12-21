@@ -1,6 +1,4 @@
 #![cfg(feature = "components")]
-#[cfg(feature = "gpui-fast")]
-extern crate gpui_fast as gpui;
 
 use crate::support;
 
@@ -147,7 +145,7 @@ export default class App extends View {
     // step checks that a clean frame reuses the unnotified view.
     draw(&mut context);
     let second_draw_builds = command::command_probe::take();
-    // An unchanged, unnotified view reuses its previous frame (gpui-fast 0.1.14).
+    // An unchanged, unnotified view reuses its previous frame.
     assert_builds("second draw", &second_draw_builds, 0, 0, 0);
     context.update(|_, cx| assert_eq!(view.read(cx).build_error(), None));
     context.simulate_click(point(px(40.), px(50.)), Modifiers::default());

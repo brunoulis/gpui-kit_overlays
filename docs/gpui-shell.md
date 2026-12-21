@@ -2349,8 +2349,8 @@ than handed to the system browser, because a page can navigate without a
 gesture. On macOS the handler also sees frame navigations, so an iframe from an
 ungranted host does not load either.
 
-**Platform limits come from `gpui-webview`.** GPUI overlays render above the
-page only with GPUI Fast, so the feature selects GPUI Fast for the whole runtime. On Linux the page needs an X11
+**Platform limits come from `gpui-webview`.** The native page covers the
+GPUI content it overlaps. On Linux the page needs an X11
 window; on a Wayland window `WebViewState` throws with that reason, and the
 host does not force X11 on applications that never create a page. On Windows
 the native page draws above GPUI content it overlaps.

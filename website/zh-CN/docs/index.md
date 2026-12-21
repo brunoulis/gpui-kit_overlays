@@ -64,6 +64,6 @@ GPUI Kit 的桌面组件已用于 macOS、Windows 与 Linux 上的生产应用�
 - [GitHub 仓库](https://github.com/longbridge/gpui-kit)
 - [问题反馈](https://github.com/longbridge/gpui-kit/issues)
 - [贡献指南](https://github.com/longbridge/gpui-kit/blob/main/CONTRIBUTING.md)
-- [FAQ](./faq.md) — 了解 GPUI Kit 与 Zed GPUI、`gpui-pre`、GPUI Fast 的关系
+- [FAQ](./faq.md) — 了解 GPUI Kit 与 Zed GPUI、`gpui-pre` 的关系
 
 采用 Apache-2.0 许可证。

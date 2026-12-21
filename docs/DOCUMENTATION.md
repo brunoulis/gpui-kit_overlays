@@ -13,7 +13,7 @@ Every page has one primary job. Do not mix tutorial steps with exhaustive config
 | **Explanation** | Understand why and how a mechanism works | Mental model, diagram, comparison with adjacent concepts, one focused example | `entity.md`, `context.md`, `render.md`, `window.md` |
 | **Reference** | Look up exact behavior, options, or caveats | Tables, signatures, feature matrices, complete constraints | `component/*.md`, `base/**/*.md`, `faq.md`, `comparison.md` |
 
-Move out-of-scope details (such as `gpui-fast` backend tuning, `gpui-pre` snapshots, or direct-GPUI `font-kit` setup) to a dedicated Reference/FAQ page and leave a single link in the main path.
+Move out-of-scope details (such as `gpui-pre` snapshots, or direct-GPUI `font-kit` setup) to a dedicated Reference/FAQ page and leave a single link in the main path.
 
 ## 2. Scannability and Pruning
 

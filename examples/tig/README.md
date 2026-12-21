@@ -9,7 +9,6 @@ Split layout are the defaults.
 ```sh
 cargo run -p example-tig -- .
 cargo run -p example-tig -- /path/to/repository
-cargo run -p example-tig --features gpui-fast -- .
 ```
 
 Git must be on PATH. The argument defaults to the current directory and may

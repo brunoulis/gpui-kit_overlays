@@ -6,4 +6,3 @@ broken macro re-export. The fixture exercises the facade's Action and IntoElemen
 derives, actions! macro, and test attribute.
 
 - 'cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml' checks official GPUI.
-- Add '--no-default-features --features fast' to check the GPUI Fast facade.

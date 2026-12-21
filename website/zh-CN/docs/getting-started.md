@@ -259,4 +259,4 @@ impl Render for Settings {
 - **选用现成控件**：浏览 [GPUI Component 组件目录](../component/index.md)与[图标与资源](./assets.md)。
 - **组织真实应用**：查阅[设计指南](./design-guides.md)与[大型应用按业务能力组织 crate](./coding-guides.md#大型应用按业务能力组织-crate)。
 - **测试与发布**：查看[测试](./test.md)、[无障碍](./accessibility.md)与[打包发布](./packaging.md)。
-- **可选后端与直接依赖 GPUI**：见 [FAQ](./faq.md#配置-gpui-fast)，包含 `gpui-fast` 后端、`gpui-pre` 与直接依赖 GPUI 时的 macOS `font-kit` 配置。
+- **直接依赖 GPUI**：见 [FAQ](./faq.md)，包含 `gpui-pre` 与直接依赖 GPUI 时的 macOS `font-kit` 配置。

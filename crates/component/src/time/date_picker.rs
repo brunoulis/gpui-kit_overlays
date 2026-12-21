@@ -970,40 +970,6 @@ mod tests {
         assert!(!is_open(cx), "a press outside");
     }
 
-    /// Shown beyond the window, the calendar closes on a press the window
-    /// cannot see: on its title bar, on another app, on the desktop.
-    #[cfg(feature = "gpui-fast")]
-    #[gpui::test]
-    fn the_calendar_closes_on_a_press_the_window_cannot_see(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| Harness {
-            state: cx.new(|cx| DatePickerState::new(window, cx)),
-        });
-        cx.update(|window, _| {
-            window.simulate_popup_room(Some(Bounds::new(
-                point(px(-500.), px(-500.)),
-                size(px(2000.), px(2000.)),
-            )))
-        });
-        let draw = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.draw(cx).clear(cx);
-            })
-        };
-        draw(cx);
-        let state = cx.update(|_, cx| view.read(cx).state.clone());
-        let field = cx.update(|_, cx| state.read(cx).bounds.center());
-        cx.simulate_click(field, Default::default());
-        draw(cx);
-        assert!(cx.update(|_, cx| state.read(cx).open));
-
-        cx.update(|window, cx| {
-            window.dispatch_event(gpui::PopupFrame::outside_press(), cx);
-        });
-        assert!(!cx.update(|_, cx| state.read(cx).open));
-    }
-
     /// `DatePickerState::number_of_months` configures the picker, and the
     /// element's own builder still overrides it.
     #[gpui::test]

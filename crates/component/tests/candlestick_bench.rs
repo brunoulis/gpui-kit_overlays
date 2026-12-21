@@ -15,14 +15,11 @@
 //!
 //! ```sh
 //! cargo test --release -p gpui-component --test candlestick_bench -- --ignored --nocapture --test-threads=1
-//! cargo test --release -p gpui-component --features gpui-fast --test candlestick_bench -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p gpui-component --test candlestick_bench -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! This binary installs a counting global allocator, so it is kept apart from
 //! the integration test binary.
-
-#[cfg(feature = "gpui-fast")]
-extern crate gpui_fast as gpui;
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},

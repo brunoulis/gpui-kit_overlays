@@ -124,11 +124,8 @@ these rules; the release notes of every version say how it affects applications.
    change to an existing item under `## Breaking Changes` (see
    [Describe public API changes](#describe-public-api-changes)). Public API
    design is reviewed before the implementation is merged.
-6. **Same API on both backends.** Every Kit API compiles and behaves the same on
-   official GPUI and on GPUI Fast. Where the backends differ internally, absorb
-   the difference in the Kit (with `cfg`) instead of exposing it.
 
-### Upgrading GPUI and GPUI Fast
+### Upgrading GPUI
 
 - Official GPUI is pinned exactly (`=x.y.z`) so an application that also
   depends on `gpui` resolves to the same runtime as the Kit.
@@ -161,8 +158,8 @@ If a security issue can only be fixed by breaking an API, the fix may ship in a
 ### Checking a release
 
 Before tagging, compare the public API of each crate with the previous release
-(for example with `cargo semver-checks` or `cargo public-api diff`) under both
-the default and the `gpui-fast` configuration. Any reported break is either
+(for example with `cargo semver-checks` or `cargo public-api diff`) under the
+default configuration. Any reported break is either
 fixed or, for the exceptions above, documented in the release notes.
 
 ## Code Style
@@ -269,7 +266,7 @@ Use `samply record` command to start rust development, and do some operations in
 
 When we are ready to release a new version, please follow the steps below:
 
-Before a release, verify the exact official GPUI family and Fast against the versions tested in CI. Separately verify the exact snapshot compatibility dependencies (the reqwest fork has its own version line). Update Cargo.lock along with the pins and repeat the Kit-only consumer check. Do not bump the compatibility libraries in isolation without checking the supported official runtime.
+Before a release, verify the exact official GPUI family against the versions tested in CI. Separately verify the exact snapshot compatibility dependencies (the reqwest fork has its own version line). Update Cargo.lock along with the pins and repeat the Kit-only consumer check. Do not bump the compatibility libraries in isolation without checking the supported official runtime.
 
 Follow [API Compatibility](#api-compatibility). A patch release may change
 behavior, but must preserve source compatibility with the previous release,

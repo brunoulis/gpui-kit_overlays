@@ -106,4 +106,4 @@ ttf-parser = { opt-level = 3 }
 ## 可选配置
 
 - **仅使用 Wayland 的 Linux 构建**：Linux 默认同时启用 Wayland 和 X11。如需去掉 `libxkbcommon-x11` 运行时依赖同时保留组件与图标，改为 `gpui-kit = { version = "{{gpui_kit_version}}", default-features = false, features = ["component", "assets"] }`（需要 X11 时加回 `"x11"`）。
-- **GPUI Fast 后端、`gpui-pre` 与直接依赖 GPUI**：见 [FAQ](./faq.md#配置-gpui-fast)，包含 `gpui-fast` feature 组合、`gpui-pre` 命名说明以及直接依赖 GPUI 时的 macOS `font-kit` 配置。
+- **`gpui-pre` 与直接依赖 GPUI**：见 [FAQ](./faq.md)，包含 `gpui-pre` 命名说明以及直接依赖 GPUI 时的 macOS `font-kit` 配置。

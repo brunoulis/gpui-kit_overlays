@@ -64,6 +64,6 @@ GPUI Kit's desktop components run in production applications on macOS, Windows, 
 - [GitHub Repository](https://github.com/longbridge/gpui-kit)
 - [Issue Tracker](https://github.com/longbridge/gpui-kit/issues)
 - [Contributing Guide](https://github.com/longbridge/gpui-kit/blob/main/CONTRIBUTING.md)
-- [FAQ](./faq.md) — how GPUI Kit relates to Zed's GPUI, `gpui-pre`, and GPUI Fast
+- [FAQ](./faq.md) — how GPUI Kit relates to Zed's GPUI, and `gpui-pre`
 
 Licensed under Apache-2.0.

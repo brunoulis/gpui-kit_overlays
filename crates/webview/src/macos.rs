@@ -29,9 +29,7 @@ impl Drop for PageClicks {
 /// Linux.
 ///
 /// With `forward_input`, the clicks are also dispatched to GPUI: each press on the page, and
-/// its release when it comes, wherever the pointer is then. Leave it off when GPUI Fast's
-/// window composition hosts the page, because composition already dispatches the presses and
-/// releases over native views to GPUI.
+/// its release when it comes, wherever the pointer is then.
 pub(crate) fn forward_mouse_down(
     webview: &wry::WebView,
     focus_handle: FocusHandle,

@@ -123,34 +123,10 @@ gpui-kit = "1"
 ```
 
 `gpui-kit` always brings in GPUI and `gpui-base`; `gpui-component` and the
-default icon set are on by default. To turn default features off, select a
-backend (`gpui-pre` or `gpui-fast`) and the layers you use. The `gpui-component` features (`inspector`, `decimal`,
+default icon set are on by default. To turn default features off, select the
+`gpui-pre` backend and the layers you use. The `gpui-component` features (`inspector`, `decimal`,
 `tree-sitter`, and each `tree-sitter-<language>`) are available under the same
 names.
-
-### GPUI Fast
-
-Enable the optional `gpui-fast` feature to select [GPUI Fast](https://github.com/longbridge/gpui-fast)
-for the core, native platforms, WebAssembly, and every enabled Kit layer:
-
-```toml
-[dependencies]
-gpui-kit = { version = "1", features = ["gpui-fast"] }
-```
-
-Keep the same imports, initialization, and test macros; no application `[patch]`
-or crate alias is needed. The default backend uses the pinned [standalone GPUI](https://github.com/zed-industries/gpui) release.
-The `gpui-pre` feature keeps its existing name for compatibility. To build on Fast alone and
-skip compiling upstream GPUI, turn default features off and list the ones you use:
-
-```toml
-[dependencies]
-gpui-kit = { version = "1", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
-```
-
-Upstream GPUI still compiles if any crate in your graph enables `gpui-pre`, for
-example by depending on a Kit crate with default features. See [Getting Started](https://gpui-kit.com/docs/getting-started)
-for feature combinations and comparison commands.
 
 ### Basic Example
 

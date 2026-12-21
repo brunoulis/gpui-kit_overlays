@@ -168,16 +168,7 @@ mod tests {
     /// the main thread — the constraint `shaping_test_context` in gpui-base
     /// documents — so there the text system is constructed directly, the
     /// same `AppleTextSystem` `MacPlatform::new` builds.
-    ///
-    /// Not compiled under `gpui-fast`: component aliases only `gpui` to the
-    /// fast engine there, whose `TestAppContext` takes the fast platform's
-    /// text system and the pre platform's is another trait. The probe logic
-    /// under test is engine-independent; the stub test above covers that
-    /// build.
-    #[cfg(all(
-        any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        not(feature = "gpui-fast")
-    ))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
     fn real_families_answer_through_their_resolutions() {
         #[cfg(target_os = "macos")]

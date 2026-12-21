@@ -13,9 +13,9 @@ maturity: [experimental, platform-dependent]
 
 | Platform | Engine | Status |
 | --- | --- | --- |
-| macOS | WKWebView | Experimental. With `gpui-fast`, deferred GPUI overlays render above the page. |
+| macOS | WKWebView | Experimental. |
 | Windows | WebView2 | Experimental. The example disables GPUI's DirectComposition so the child view renders. |
-| Linux (X11) | WebKitGTK | Experimental. The application must start on X11; see [Linux](#linux). With `gpui-fast`, deferred GPUI overlays render above the page. |
+| Linux (X11) | WebKitGTK | Experimental. The application must start on X11; see [Linux](#linux). |
 | Linux (Wayland) | — | Not supported. Run the application on X11 through XWayland instead. |
 
 ## Run the example
@@ -44,25 +44,11 @@ div().flex_1().child(webview.clone())
 
 `WebView::build` attaches the Wry view as a child of the GPUI window and performs the platform setup Wry needs. `WebView::new` still wraps a `wry::WebView` the application built itself. Create the native view only after GPUI supplies a live `Window`, and keep the `Entity<WebView>` in its owning view so it survives renders. The example calls `gpui_kit::init(cx)` before creating component state and uses `gpui_kit::open_window(...)` to create the window. For the complete application setup, use the linked source rather than treating this excerpt as a standalone `main` function.
 
-## GPUI Fast native composition
+## Native view attachment
 
-`gpui-kit` selects the GPUI [backend](./faq.md#configuring-gpui-fast), and `gpui-webview` follows it. To use GPUI Fast, enable the `gpui-fast` feature of both crates:
+The native view is attached to the window directly, as on Windows. It covers GPUI content in its bounds, including popovers, dialogs, menus, and tooltips. It cannot be clipped either: when its container clips it only partly, for example in a scrolled region, the native view keeps its full bounds and extends past the container, over the neighboring UI. It is hidden only when it is scrolled out of view entirely or the application hides it.
 
-```toml
-[dependencies]
-gpui-kit = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-gpui-webview = { version = "{{gpui_kit_version}}", features = ["gpui-fast"] }
-```
-
-`gpui-webview/gpui-fast` does not switch the backend itself; it enables the composition path. The two features must agree, and a mismatch fails to compile: with only `gpui-kit/gpui-fast`, `gpui-webview` asks for `gpui-webview/gpui-fast`; with only `gpui-webview/gpui-fast`, it asks for `gpui-kit/gpui-fast`.
-
-With `gpui-fast` on macOS, `WebView::new()` automatically registers the WKWebView in the window composition tree. On Linux, `WebView::build()` builds the view in a composition surface, an X11 child window that GPUI cuts the overlays above it out of. Deferred GPUI overlays can then render above the page. Windows retains the native child-view behavior on both backends.
-
-On gpui-pre, the native view is attached to the window directly, as on Windows. It covers GPUI content in its bounds, including popovers, dialogs, menus, and tooltips. It cannot be clipped either: when its container clips it only partly, for example in a scrolled region, the native view keeps its full bounds and extends past the container, over the neighboring UI. It is hidden only when it is scrolled out of view entirely or the application hides it. The same applies when GPUI Fast cannot create the composition surface.
-
-On Linux, GPUI Fast draws shadows and translucent content, such as a dialog's backdrop, into a transparent window above the page, which the compositing manager blends over it; XWayland always has one. On an X11 desktop without a compositing manager, overlays are cut out of the page instead, and shadows over the page are not drawn. Hyprland draws a pinned window above all others, so in a pinned window (Omarchy's pop-out) overlays show without the shadows and backdrops over the page.
-
-Use `WebView::set_bounds(Rect) -> wry::Result<()>` for window-relative bounds and `WebView::set_visible(bool) -> wry::Result<()>` for visibility. They coordinate the managed container and its Wry child; raw Wry calls bypass that coordination. `show()` and `hide()` remain convenience methods that discard errors. If composition registration fails, construction logs the error and keeps the original attachment. Verify native overlay input and repeated resizing in a real window.
+Use `WebView::set_bounds(Rect) -> wry::Result<()>` for window-relative bounds and `WebView::set_visible(bool) -> wry::Result<()>` for visibility. They coordinate the managed container and its Wry child; raw Wry calls bypass that coordination. `show()` and `hide()` remain convenience methods that discard errors. Verify native overlay input and repeated resizing in a real window.
 
 ## Linux
 
@@ -92,7 +78,7 @@ Install the WebKitGTK 4.1 and GTK 3 development packages (for example `libwebkit
 
 ## Own the view and its layout
 
-`WebView::new` initially sets the native bounds to an empty rectangle. Rendering the entity installs a GPUI layout element; during `prepaint`, that element sends its resolved bounds to Wry (logical coordinates on macOS and Windows, device pixels on Linux) and inserts a GPUI hitbox. Give the containing region a real size. The example uses `div().flex_1().h(px(400.)).child(self.webview.clone())`. The browser pixels themselves are painted by the operating system, so clipping, hitboxes, and content masks alone do not put GPUI UI above the child view; macOS with GPUI Fast uses the composition tree for overlay order.
+`WebView::new` initially sets the native bounds to an empty rectangle. Rendering the entity installs a GPUI layout element; during `prepaint`, that element sends its resolved bounds to Wry (logical coordinates on macOS and Windows, device pixels on Linux) and inserts a GPUI hitbox. Give the containing region a real size. The example uses `div().flex_1().h(px(400.)).child(self.webview.clone())`. The browser pixels themselves are painted by the operating system, so clipping, hitboxes, and content masks alone do not put GPUI UI above the child view.
 
 Keep one `Entity<WebView>` for each native view. Do not build a new Wry view on each `render`. The wrapper's `visible()` and `bounds()` report its stored visibility and last layout bounds; `show()` and `hide()` change native visibility. If a page or tab no longer renders the entity, explicitly call `hide()` when it should disappear, and `show()` when it returns. `prepaint` skips bounds updates while hidden.
 
@@ -137,7 +123,7 @@ Decide how downloads, external links, and `window.open` requests are handled bef
 
 ## Focus and lifetime
 
-The WebView is a **native child view**, not a GPUI-painted Element. It occupies the bounds of its GPUI layout node and receives native browser input. `WebView` implements `Focusable`; its wrapper tracks a `FocusHandle`. Calling `hide()` returns focus to the parent before hiding the native view. Clicking outside the view's bounds also requests focus on the parent. On Linux, a click on the page is also delivered to GPUI, so popovers and menus that close on an outside click close when the page is clicked. On X11 the keyboard follows clicks, not the pointer: a click on the page gives it the X input focus and GPUI focus, and when GPUI focus moves elsewhere (a click on GPUI content, or focus moved from code) or the view is hidden, the keyboard returns to the GPUI window. `WebView::focus` gives the page the keyboard from code while the window has the focus. With upstream GPUI, the window reports itself inactive while the page has the keyboard; GPUI Fast keeps it active. Test keyboard and focus behavior for your own screen, especially when it combines GPUI inputs with browser inputs.
+The WebView is a **native child view**, not a GPUI-painted Element. It occupies the bounds of its GPUI layout node and receives native browser input. `WebView` implements `Focusable`; its wrapper tracks a `FocusHandle`. Calling `hide()` returns focus to the parent before hiding the native view. Clicking outside the view's bounds also requests focus on the parent. On Linux, a click on the page is also delivered to GPUI, so popovers and menus that close on an outside click close when the page is clicked. On X11 the keyboard follows clicks, not the pointer: a click on the page gives it the X input focus and GPUI focus, and when GPUI focus moves elsewhere (a click on GPUI content, or focus moved from code) or the view is hidden, the keyboard returns to the GPUI window. `WebView::focus` gives the page the keyboard from code while the window has the focus. The window reports itself inactive while the page has the keyboard. Test keyboard and focus behavior for your own screen, especially when it combines GPUI inputs with browser inputs.
 
 Keep the WebView and its handles within the parent window's lifetime. Dropping the owning Entity hides the child view, but cloned `WebViewHandle`s or frame-held clones can delay native destruction. Drop those handles before destroying the parent window. See [Entity](./entity) for state ownership and [Window](./window) for window-local handles.
 
@@ -152,11 +138,11 @@ For an application smoke test on each supported OS, exercise initial load, links
 | Area | Current behavior |
 | --- | --- |
 | Platforms | Experimental on macOS, Windows, and Linux on X11. Wayland is not supported; Linux applications must start on X11 or XWayland. |
-| Overlay order | The native WebView sits above the GPUI surface and covers GPUI content in the same rectangle, including popovers, dialogs, menus, and tooltips. On Windows, and on gpui-pre, a GPUI overlay cannot reliably appear on top of it. With `gpui-fast`, macOS and Linux use native composition for deferred overlays. |
-| Clipping | With `gpui-fast`, macOS and Linux clip the native view to its container without resizing the page. On gpui-pre and on Windows, a partly clipped native view extends past its container. |
+| Overlay order | The native WebView sits above the GPUI surface and covers GPUI content in the same rectangle, including popovers, dialogs, menus, and tooltips. A GPUI overlay cannot reliably appear on top of it. |
+| Clipping | A partly clipped native view extends past its container. |
 | Windows renderer | The repository example sets `GPUI_DISABLE_DIRECT_COMPOSITION=true` before starting GPUI so this child-view approach renders. This is an example-specific requirement, not a general GPUI setting recommendation. |
 
-When an overlay must be visible, place the WebView in a separate window or arrange the screen so the overlay does not cross its bounds. This restriction applies to Windows and to gpui-pre; with `gpui-fast`, macOS and Linux support deferred GPUI overlays through native composition.
+When an overlay must be visible, place the WebView in a separate window or arrange the screen so the overlay does not cross its bounds. 
 
 ## Unmerged composition experiments
 
