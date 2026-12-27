@@ -2,7 +2,7 @@ use super::CONTENT_CONTEXT;
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
-use std::{rc::Rc, sync::LazyLock, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
@@ -148,7 +148,13 @@ impl DialogButtonProps {
             .unwrap_or_else(|| Rc::new(|_, _, _| {}))
     }
 
-    pub(crate) fn render_ok(&self, _: &mut Window, _: &mut App) -> AnyElement {
+    /// Whether OK is the default action, the one Enter runs on opening. Only
+    /// the primary variant claims that role; a destructive one never does.
+    pub(crate) fn is_ok_default(&self) -> bool {
+        self.ok_variant.unwrap_or(ButtonVariant::Primary) == ButtonVariant::Primary
+    }
+
+    pub(crate) fn render_ok(&self, focus: Option<&FocusHandle>) -> AnyElement {
         let ok_text = self
             .ok_text
             .clone()
@@ -158,13 +164,14 @@ impl DialogButtonProps {
             anchor_key: "dialog-ok-anchor",
             button: Button::new("ok")
                 .label(ok_text)
-                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary)),
+                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary))
+                .when_some(focus, |button, focus| button.track_focus(focus)),
             action: Rc::new(Confirm { secondary: false }),
         }
         .into_any_element()
     }
 
-    pub(crate) fn render_cancel(&self, _: &mut Window, _: &mut App) -> AnyElement {
+    pub(crate) fn render_cancel(&self, focus: Option<&FocusHandle>) -> AnyElement {
         let cancel_text = self
             .cancel_text
             .clone()
@@ -174,10 +181,28 @@ impl DialogButtonProps {
             anchor_key: "dialog-cancel-anchor",
             button: Button::new("cancel")
                 .label(cancel_text)
-                .with_variant(self.cancel_variant.unwrap_or_default()),
+                .with_variant(self.cancel_variant.unwrap_or_default())
+                .when_some(focus, |button, focus| button.track_focus(focus)),
             action: Rc::new(Cancel),
         }
         .into_any_element()
+    }
+}
+
+/// Focus handles of the default footer's buttons, kept by the open dialog so
+/// they outlive the rebuilt elements.
+#[derive(Clone)]
+pub(crate) struct DefaultButtonFocus {
+    pub(crate) cancel: FocusHandle,
+    pub(crate) ok: FocusHandle,
+}
+
+impl DefaultButtonFocus {
+    pub(crate) fn new(cx: &App) -> Self {
+        Self {
+            cancel: cx.focus_handle(),
+            ok: cx.focus_handle(),
+        }
     }
 }
 
@@ -196,6 +221,14 @@ impl RenderOnce for DialogButton {
         let anchor = DialogDispatchAnchor::new(self.anchor_key, window, cx);
         self.button
             .child(anchor.element())
+            // The key press that opened the dialog may still be held when it
+            // appears. Its repeats must not arm the button, or releasing the
+            // key would activate it.
+            .capture_key_down(|event, window, _| {
+                if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                }
+            })
             .on_click(move |_, window, cx| anchor.dispatch(&*self.action, window, cx))
     }
 }
@@ -351,6 +384,13 @@ pub struct Dialog {
 
     pub(super) button_props: DialogButtonProps,
 
+    /// Set by the window dialog layer. After an alert is built, it remains only
+    /// when the default footer should open with OK focused instead of Cancel.
+    pub(crate) default_button_focus: Option<DefaultButtonFocus>,
+    /// Shared with the window dialog layer: set until the initial focus has
+    /// settled.
+    pub(crate) initial_focus_pending: Rc<Cell<bool>>,
+
     /// This will be change when open the dialog, the focus handle is create when open the dialog.
     pub(crate) focus_handle: FocusHandle,
     pub(crate) layer_ix: usize,
@@ -420,6 +460,8 @@ impl Dialog {
             stack_depth: 0,
             selection_scope: TextSelectionScopeId::default(),
             button_props: DialogButtonProps::default(),
+            default_button_focus: None,
+            initial_focus_pending: Rc::default(),
             motion: None,
             id: 0,
         }
@@ -434,6 +476,10 @@ impl Dialog {
     }
 
     /// Sets the content of the dialog.
+    ///
+    /// Unlike what [`ParentElement::child`] adds, it does not scroll in a window
+    /// shorter than the dialog, as it may hold a header and a footer: give the
+    /// part between them a scroll area, and the content `min_h_0()`.
     pub fn content<F>(mut self, builder: F) -> Self
     where
         F: Fn(DialogContent, &mut Window, &mut App) -> DialogContent + 'static,
@@ -699,6 +745,7 @@ impl RenderOnce for Dialog {
         let selection_scope = self.selection_scope;
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
+        let initial_focus_pending = self.initial_focus_pending.clone();
         let on_cancel = self.button_props.cancel_handler();
 
         let window_paddings = crate::window_border::window_paddings(window);
@@ -809,7 +856,12 @@ impl RenderOnce for Dialog {
                                         .window_control_area(WindowControlArea::Drag),
                                 )
                             })
-                            .on_ok(move |event, window, cx| !closing && on_ok(event, window, cx))
+                            // Until the initial focus settles, Enter reaches the
+                            // host instead of the button it will focus, and the
+                            // user has not seen the dialog yet.
+                            .on_ok(move |event, window, cx| {
+                                !closing && !initial_focus_pending.get() && on_ok(event, window, cx)
+                            })
                             .on_cancel(move |event, window, cx| {
                                 !closing && on_cancel(event, window, cx)
                             })
@@ -1016,6 +1068,8 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::dialog::AlertDialog;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{
         AppContext as _, Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render,
         StatefulInteractiveElement as _, TestAppContext, VisualTestContext, size,
@@ -1049,8 +1103,8 @@ pub(crate) mod tests {
     pub(crate) fn window(
         cx: &mut TestAppContext,
         window_size: gpui::Size<Pixels>,
-    ) -> &mut VisualTestContext {
-        let (cx, _) = window_with_click_count(cx, window_size);
+    ) -> VisualTestContext {
+        let (mut cx, _) = window_with_click_count(cx, window_size);
         cx
     }
 
@@ -1059,14 +1113,14 @@ pub(crate) mod tests {
     fn window_with_click_count(
         cx: &mut TestAppContext,
         window_size: gpui::Size<Pixels>,
-    ) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+    ) -> (VisualTestContext, Rc<Cell<usize>>) {
         cx.update(|cx| {
             crate::init(cx);
             cx.set_reduce_motion(true);
         });
         let clicks = Rc::new(Cell::new(0));
         let counter = clicks.clone();
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| DialogHost { clicks: counter });
             crate::Root::new(view, window, cx)
         });
@@ -1113,7 +1167,7 @@ pub(crate) mod tests {
     #[cfg(feature = "test-support")]
     #[gpui::test]
     fn a_dialog_is_named_by_its_title(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(900.), px(600.)));
+        let cx = &mut window(cx, size(px(900.), px(600.)));
         open(cx, |dialog, _, _| {
             dialog
                 .title("Rename file")
@@ -1163,7 +1217,7 @@ pub(crate) mod tests {
     /// current value.
     fn frame(cx: &mut VisualTestContext) {
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn surface(cx: &mut VisualTestContext, layer_ix: usize) -> Bounds<Pixels> {
@@ -1174,7 +1228,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn dialog_shadow_respects_the_callers_style(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(900.), px(600.)));
+        let cx = &mut window(cx, size(px(900.), px(600.)));
         let mut custom = dialog_shadow(1.).remove(0);
         custom.blur_radius = px(7.);
         for shadows in [None, Some(vec![]), Some(vec![custom])] {
@@ -1202,7 +1256,7 @@ pub(crate) mod tests {
     /// and the tenth-of-the-viewport top offset are the documented contract.
     #[gpui::test]
     fn a_dialog_that_fits_keeps_its_default_width_and_top_offset(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         open(cx, |dialog, _, _| dialog.title("Fits").child("body"));
 
         let bounds = surface(cx, 0);
@@ -1216,7 +1270,7 @@ pub(crate) mod tests {
     /// a wide margin on one side and a narrow one on the other.
     #[gpui::test]
     fn a_dialog_capped_by_max_width_stays_centered(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         open(cx, |dialog, _, _| {
             dialog
                 .w(px(600.))
@@ -1241,7 +1295,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_dialog_larger_than_the_window_stays_inside_it(cx: &mut TestAppContext) {
         let viewport = size(px(400.), px(300.));
-        let cx = window(cx, viewport);
+        let cx = &mut window(cx, viewport);
         open(cx, |dialog, _, _| {
             dialog
                 .w(px(800.))
@@ -1271,7 +1325,7 @@ pub(crate) mod tests {
     /// `Dialog::button_props` overrides only the fields it sets.
     #[gpui::test]
     fn dialog_button_props_merge_with_what_the_dialog_already_carries(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(400.), px(300.)));
+        let cx = &mut window(cx, size(px(400.), px(300.)));
         cx.update(|_, cx| {
             let dialog = Dialog::new(cx)
                 .button_props(DialogButtonProps::default().cancel_text("Keep"))
@@ -1289,7 +1343,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn stacked_dialogs_each_fit_the_window(cx: &mut TestAppContext) {
         let viewport = size(px(400.), px(300.));
-        let cx = window(cx, viewport);
+        let cx = &mut window(cx, viewport);
         open(cx, |dialog, _, _| {
             dialog.title("First").child(div().h(px(1000.)))
         });
@@ -1329,7 +1383,7 @@ pub(crate) mod tests {
             DialogEntrance::FadeSlide,
             DialogEntrance::None,
         ] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             open(cx, move |dialog, _, _| {
                 dialog
                     .title("Entrance")
@@ -1343,7 +1397,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn no_entrance_displays_immediately_and_keeps_keyboard_dismissal(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| {
             dialog
@@ -1361,13 +1415,13 @@ pub(crate) mod tests {
     /// the dialog stops counting as active before it leaves the screen.
     #[gpui::test]
     fn closing_plays_the_entrance_backwards_before_the_dialog_unmounts(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| {
             dialog.title("Closing").child("body").margin_top(px(300.))
         });
 
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| window.close_dialog(cx));
         frame(cx);
@@ -1380,7 +1434,7 @@ pub(crate) mod tests {
         assert_eq!(surface(cx, 0).top(), px(300.));
 
         // Halfway through, the surface has slid up between rest and the top.
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION / 2);
         frame(cx);
         cx.update(|window, cx| assert_eq!(WindowState::read(window, cx).active_dialogs.len(), 1));
@@ -1391,7 +1445,7 @@ pub(crate) mod tests {
         );
 
         // Once the transition finishes the dialog leaves the window state.
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION / 2 + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, cx| {
@@ -1403,7 +1457,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn reduced_motion_closes_in_a_single_frame(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         open(cx, |dialog, _, _| dialog.title("Reduced").child("body"));
         cx.update(|window, cx| window.close_dialog(cx));
         cx.update(|window, cx| {
@@ -1415,7 +1469,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn zero_theme_duration_closes_fade_entrances_immediately(cx: &mut TestAppContext) {
         for entrance in [DialogEntrance::Fade, DialogEntrance::FadeSlide] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|_, cx| {
                 cx.set_reduce_motion(false);
                 crate::Theme::update(cx, |theme| theme.motion.duration_normal = Duration::ZERO);
@@ -1435,10 +1489,10 @@ pub(crate) mod tests {
     /// mounted for the exit: the new dialog owns focus and survives it.
     #[gpui::test]
     fn reopening_during_the_exit_keeps_the_new_dialog(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| dialog.title("First").child("body"));
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| window.close_dialog(cx));
         frame(cx);
@@ -1457,7 +1511,7 @@ pub(crate) mod tests {
             );
         });
 
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         // The old dialog is gone and the new one moves up to its layer.
@@ -1484,18 +1538,18 @@ pub(crate) mod tests {
         use crate::input::InputState;
         use gpui::Focusable as _;
 
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let background = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         cx.update(|window, cx| background.focus_handle(cx).focus(window, cx));
 
         open(cx, |dialog, _, _| dialog.title("Closing").child("body"));
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
         frame(cx);
 
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, cx| {
@@ -1514,14 +1568,14 @@ pub(crate) mod tests {
         use crate::input::InputState;
         use gpui::Focusable as _;
 
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let before = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         let after = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         cx.update(|window, cx| before.focus_handle(cx).focus(window, cx));
 
         open(cx, |dialog, _, _| dialog.title("Closing").child("body"));
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
         frame(cx);
@@ -1530,7 +1584,7 @@ pub(crate) mod tests {
         cx.update(|window, cx| after.focus_handle(cx).focus(window, cx));
         frame(cx);
 
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, cx| {
@@ -1547,10 +1601,10 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_closing_dialog_does_not_offset_the_next_one(cx: &mut TestAppContext) {
         for body_height in [px(40.), px(1000.)] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|_, cx| cx.set_reduce_motion(false));
             open(cx, |dialog, _, _| dialog.title("First").child("body"));
-            cx.background_executor.advance_clock(*ANIMATION_DURATION);
+            cx.background_executor().advance_clock(*ANIMATION_DURATION);
             frame(cx);
             cx.update(|window, cx| window.close_dialog(cx));
             frame(cx);
@@ -1563,7 +1617,7 @@ pub(crate) mod tests {
             });
             let during_exit = surface(cx, 1);
 
-            cx.background_executor
+            cx.background_executor()
                 .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
             frame(cx);
             frame(cx);
@@ -1576,12 +1630,12 @@ pub(crate) mod tests {
     /// mounted and becomes the active dialog for the duration of the exit.
     #[gpui::test]
     fn closing_the_top_dialog_leaves_the_one_below_mounted(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| dialog.title("First").child("body"));
         open(cx, |dialog, _, _| dialog.title("Second").child("body"));
 
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| window.close_dialog(cx));
         frame(cx);
@@ -1598,7 +1652,7 @@ pub(crate) mod tests {
             "the closing dialog still paints its exit"
         );
 
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, cx| {
@@ -1613,7 +1667,8 @@ pub(crate) mod tests {
     /// swallow now reaches the application beneath it.
     #[gpui::test]
     fn closing_dialog_does_not_block_input_beneath_it(cx: &mut TestAppContext) {
-        let (cx, clicks) = window_with_click_count(cx, size(px(1000.), px(800.)));
+        let (mut cx, clicks) = window_with_click_count(cx, size(px(1000.), px(800.)));
+        let cx = &mut cx;
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| {
             dialog
@@ -1629,7 +1684,7 @@ pub(crate) mod tests {
         cx.simulate_click(backdrop_point, gpui::Modifiers::default());
         assert_eq!(clicks.get(), 0, "an open dialog blocked the application");
 
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| window.close_dialog(cx));
         frame(cx);
@@ -1644,7 +1699,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn zero_theme_duration_displays_fade_entrances_immediately(cx: &mut TestAppContext) {
         for entrance in [DialogEntrance::Fade, DialogEntrance::FadeSlide] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|_, cx| {
                 cx.set_reduce_motion(false);
                 crate::Theme::update(cx, |theme| theme.motion.duration_normal = Duration::ZERO);
@@ -1668,7 +1723,7 @@ pub(crate) mod tests {
             DialogEntrance::FadeSlide,
             DialogEntrance::None,
         ] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|window, cx| {
                 let alert = crate::dialog::AlertDialog::new(cx)
                     .title("Alert")
@@ -1689,7 +1744,7 @@ pub(crate) mod tests {
     /// paints in a deferred pass, where ancestor opacity no longer applies.
     #[gpui::test]
     fn closing_fades_the_dialog_surface(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| {
             dialog
@@ -1698,7 +1753,7 @@ pub(crate) mod tests {
                 .margin_top(px(300.))
                 .entrance(DialogEntrance::Fade)
         });
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| window.close_dialog(cx));
         frame(cx);
@@ -1708,7 +1763,7 @@ pub(crate) mod tests {
             "the exit should start fully visible"
         );
 
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(Duration::from_millis(90));
         frame(cx);
         let alpha = surface_alpha(cx);
@@ -1725,7 +1780,7 @@ pub(crate) mod tests {
             DialogEntrance::Fade,
             DialogEntrance::FadeSlide,
         ] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|_, cx| cx.set_reduce_motion(false));
             open(cx, move |dialog, _, _| {
                 dialog
@@ -1734,7 +1789,7 @@ pub(crate) mod tests {
                     .margin_top(px(300.))
                     .entrance(entrance)
             });
-            cx.background_executor
+            cx.background_executor()
                 .advance_clock(Duration::from_millis(40));
             frame(cx);
             let before = surface(cx, 0);
@@ -1744,7 +1799,7 @@ pub(crate) mod tests {
             frame(cx);
             assert_eq!(surface(cx, 0), before, "{entrance:?} jumped on close");
             assert!((surface_alpha(cx) - alpha).abs() < 0.001);
-            cx.background_executor
+            cx.background_executor()
                 .advance_clock(Duration::from_millis(20));
             frame(cx);
             assert!(surface_alpha(cx) < alpha);
@@ -1758,7 +1813,7 @@ pub(crate) mod tests {
         use gpui::Focusable as _;
 
         for deferred in [false, true] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
             let clicks = Rc::new(Cell::new(0));
             let counter = clicks.clone();
@@ -1782,7 +1837,7 @@ pub(crate) mod tests {
                         ),
                     )
             });
-            cx.background_executor.advance_clock(*ANIMATION_DURATION);
+            cx.background_executor().advance_clock(*ANIMATION_DURATION);
             frame(cx);
             let button = cx.debug_bounds("exit-button").unwrap().center();
             cx.simulate_click(button, gpui::Modifiers::default());
@@ -1826,7 +1881,7 @@ pub(crate) mod tests {
         use crate::input::{Input, InputState};
         use gpui::Focusable as _;
 
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         let field = input.clone();
         open(cx, move |dialog, _, _| {
@@ -1846,7 +1901,7 @@ pub(crate) mod tests {
     fn focus_ring_is_not_clipped_by_the_body(cx: &mut TestAppContext) {
         use crate::input::{Input, InputState};
 
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         open(cx, move |dialog, _, _| {
             dialog
@@ -1855,7 +1910,7 @@ pub(crate) mod tests {
                 .footer(Button::new("save").label("Save"))
         });
         // Let the entrance finish so the surface is at its resting size.
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         let ring = cx
@@ -1892,7 +1947,7 @@ pub(crate) mod tests {
     /// the close button, painted last, does not.
     #[gpui::test]
     fn opening_focuses_the_first_button(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let (cancel, ok) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
         let (first, second) = (cancel.clone(), ok.clone());
         open(cx, move |dialog, _, _| {
@@ -1912,7 +1967,7 @@ pub(crate) mod tests {
     /// the user did not move focus there; the ring shows once they press Tab.
     #[gpui::test]
     fn the_button_focused_on_opening_shows_its_ring_only_after_tab(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let (cancel, ok) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
         let (first, second) = (cancel.clone(), ok.clone());
         open(cx, move |dialog, _, _| {
@@ -1941,7 +1996,7 @@ pub(crate) mod tests {
     /// focus instead of being moved to the first one.
     #[gpui::test]
     fn opening_keeps_focus_the_application_chose(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let (first, chosen) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
         let (first_button, chosen_button) = (first.clone(), chosen.clone());
         let focus = chosen.clone();
@@ -1976,7 +2031,7 @@ pub(crate) mod tests {
     /// the dialog's actions still reach it.
     #[gpui::test]
     fn opening_without_controls_keeps_the_dialog_focused(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         open(cx, |dialog, _, _| {
             dialog.close_button(false).child("Read only")
         });
@@ -1993,7 +2048,7 @@ pub(crate) mod tests {
         use crate::input::{Input, InputState};
         use gpui::Focusable as _;
 
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let background = cx.update(|_, cx| cx.focus_handle());
         cx.update(|window, cx| background.focus(window, cx));
         let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
@@ -2013,7 +2068,7 @@ pub(crate) mod tests {
     /// focus returns to the dialog, so Escape still closes it.
     #[gpui::test]
     fn removing_the_focused_control_keeps_escape_working(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let button = cx.update(|_, cx| cx.focus_handle());
         let show_button = Rc::new(Cell::new(true));
         let (tracked, shown) = (button.clone(), show_button.clone());
@@ -2044,7 +2099,7 @@ pub(crate) mod tests {
     fn removing_the_focused_control_focuses_its_closest_remaining_ancestor(
         cx: &mut TestAppContext,
     ) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let (panel, button) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
         let show_button = Rc::new(Cell::new(true));
         let (tracked_panel, tracked_button, shown) =
@@ -2071,6 +2126,7 @@ pub(crate) mod tests {
         show_button.set(false);
         frame(cx);
         cx.update(|window, _| assert!(panel.is_focused(window)));
+        cx.run_until_parked_with_frame();
         assert!(
             cx.debug_bounds("panel-focused").is_some(),
             "a frame is drawn with the recovered focus"
@@ -2082,7 +2138,7 @@ pub(crate) mod tests {
     /// the dialog below.
     #[gpui::test]
     fn a_deferred_close_above_a_dialog_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let trigger = cx.update(|_, cx| cx.focus_handle());
         let tracked = trigger.clone();
@@ -2091,17 +2147,17 @@ pub(crate) mod tests {
                 .title("Below")
                 .child(Button::new("trigger").label("Delete").track_focus(&tracked))
         });
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| trigger.focus(window, cx));
         frame(cx);
 
         open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
         frame(cx);
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, _| assert!(trigger.is_focused(window)));
@@ -2111,7 +2167,7 @@ pub(crate) mod tests {
     /// control in the sheet that opened it, rather than to the sheet.
     #[gpui::test]
     fn a_deferred_close_above_a_sheet_returns_focus_to_its_trigger(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let trigger = cx.update(|_, cx| cx.focus_handle());
         let tracked = trigger.clone();
@@ -2127,11 +2183,11 @@ pub(crate) mod tests {
         frame(cx);
 
         open(cx, |dialog, _, _| dialog.title("Confirm").child("body"));
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
         frame(cx);
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, _| assert!(trigger.is_focused(window)));
@@ -2142,7 +2198,7 @@ pub(crate) mod tests {
     /// once the exit transition ends, so Escape still closes it.
     #[gpui::test]
     fn a_deferred_close_that_removes_its_trigger_focuses_the_sheet(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let trigger = cx.update(|_, cx| cx.focus_handle());
         let show_trigger = Rc::new(Cell::new(true));
@@ -2163,12 +2219,12 @@ pub(crate) mod tests {
         open(cx, |dialog, _, _| {
             dialog.title("Delete this row?").child("body")
         });
-        cx.background_executor.advance_clock(*ANIMATION_DURATION);
+        cx.background_executor().advance_clock(*ANIMATION_DURATION);
         frame(cx);
         show_trigger.set(false);
         cx.update(|window, cx| Dialog::defer_close_dialog(window, cx));
         frame(cx);
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
         cx.update(|window, cx| {
@@ -2189,7 +2245,7 @@ pub(crate) mod tests {
     /// returns to the sheet, so Escape still closes it.
     #[gpui::test]
     fn removing_the_focused_control_in_a_sheet_keeps_escape_working(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let button = cx.update(|_, cx| cx.focus_handle());
         let show_button = Rc::new(Cell::new(true));
         let (tracked, shown) = (button.clone(), show_button.clone());
@@ -2202,7 +2258,7 @@ pub(crate) mod tests {
                     }))
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| button.focus(window, cx));
         frame(cx);
@@ -2257,12 +2313,12 @@ pub(crate) mod tests {
             DialogEntrance::Fade,
             DialogEntrance::FadeSlide,
         ] {
-            let cx = window(cx, size(px(1000.), px(800.)));
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
             cx.update(|_, cx| cx.set_reduce_motion(false));
             open(cx, move |dialog, _, _| {
                 dialog.title("Fading").child("body").entrance(entrance)
             });
-            cx.background_executor
+            cx.background_executor()
                 .advance_clock(Duration::from_millis(20));
             frame(cx);
 
@@ -2321,7 +2377,7 @@ pub(crate) mod tests {
     /// it must activate the control, not confirm the dialog around it.
     #[gpui::test]
     fn enter_activates_a_focused_control_instead_of_confirming(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let clicked = Rc::new(Cell::new(0usize));
         let confirm_cb = confirmed.clone();
@@ -2362,7 +2418,7 @@ pub(crate) mod tests {
     /// nothing focusable inside, Enter still confirms the dialog.
     #[gpui::test]
     fn enter_confirms_the_dialog_when_the_host_holds_focus(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let confirm_cb = confirmed.clone();
         open(cx, move |dialog, _, _| {
@@ -2385,11 +2441,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// A confirm alert focuses its Cancel button first, so Enter there must
-    /// cancel: confirming would run the destructive action the user backed out of.
-    #[gpui::test]
-    fn enter_on_the_focused_cancel_button_of_an_alert_cancels(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+    /// Opens a confirm alert, presses `keys` in it, and returns how many times
+    /// it was confirmed and canceled.
+    fn press_in_confirm_alert(
+        cx: &mut VisualTestContext,
+        keys: &[&str],
+        build: impl Fn(AlertDialog) -> AlertDialog + 'static,
+    ) -> (usize, usize) {
         let ok = Rc::new(Cell::new(0usize));
         let cancel = Rc::new(Cell::new(0usize));
         let ok_cb = ok.clone();
@@ -2398,9 +2456,7 @@ pub(crate) mod tests {
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let ok_cb = ok_cb.clone();
                 let cancel_cb = cancel_cb.clone();
-                alert
-                    .title("Delete file?")
-                    .confirm()
+                build(alert.title("Continue?").confirm())
                     .on_ok(move |_, _, _| {
                         ok_cb.set(ok_cb.get() + 1);
                         true
@@ -2412,19 +2468,219 @@ pub(crate) mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        frame(cx);
+        frame(cx);
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "the button focused on opening draws no ring"
+        );
+        for key in keys {
+            press_key(cx, key);
+            frame(cx);
+        }
+        (ok.get(), cancel.get())
+    }
 
-        press_key(cx, "enter");
-        let (ok, cancel) = (ok.get(), cancel.get());
-        assert_eq!((ok, cancel), (0, 1), "enter: ok={ok} cancel={cancel}");
+    /// The primary OK button is the default action of a confirm alert, so it
+    /// takes focus on opening and Enter confirms.
+    #[gpui::test]
+    fn enter_confirms_an_alert_with_a_primary_ok_button(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["enter"], |alert| alert),
+            (1, 0)
+        );
+    }
+
+    /// Cancel stays reachable with Tab and keeps the Enter that activates it.
+    #[gpui::test]
+    fn enter_on_the_cancel_button_reached_with_tab_cancels(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["shift-tab", "enter"], |alert| alert),
+            (0, 1)
+        );
+    }
+
+    /// A destructive OK button is not the default action: Cancel takes focus,
+    /// so a stray Enter backs out instead of running it.
+    #[gpui::test]
+    fn enter_cancels_an_alert_with_a_danger_ok_button(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        assert_eq!(
+            press_in_confirm_alert(cx, &["enter"], |alert| alert
+                .ok_variant(ButtonVariant::Danger)),
+            (0, 1)
+        );
+    }
+
+    /// A control in the body still takes focus before the footer buttons.
+    #[gpui::test]
+    fn opening_a_confirm_alert_focuses_a_control_in_its_body_first(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        let clicked = Rc::new(Cell::new(0usize));
+        let click_cb = clicked.clone();
+        let result = press_in_confirm_alert(cx, &["enter"], move |alert| {
+            let click_cb = click_cb.clone();
+            alert.child(
+                Button::new("details")
+                    .label("Details")
+                    .on_click(move |_, _, _| click_cb.set(click_cb.get() + 1)),
+            )
+        });
+        assert_eq!((clicked.get(), result), (1, (0, 0)));
+    }
+
+    /// The Enter that opened the alert, for example from a menu item, is
+    /// released over the OK button and must not confirm.
+    #[gpui::test]
+    fn releasing_the_enter_that_opened_an_alert_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert.title("Continue?").confirm().on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    true
+                })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        assert_eq!(confirmed.get(), 0);
+    }
+
+    /// The Enter that opened the alert, held until it repeats, must not confirm
+    /// on release; a fresh press does, even when it is held too.
+    #[gpui::test]
+    fn holding_the_enter_that_opened_an_alert_does_not_confirm(cx: &mut TestAppContext) {
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
+        let confirmed = Rc::new(Cell::new(0usize));
+        let confirm_cb = confirmed.clone();
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_cb = confirm_cb.clone();
+                alert.title("Continue?").confirm().on_ok(move |_, _, _| {
+                    confirm_cb.set(confirm_cb.get() + 1);
+                    false
+                })
+            })
+        });
+        cx.run_until_parked();
+        frame(cx);
+        frame(cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let down = |is_held| KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let up = || KeyUpEvent {
+            keystroke: keystroke.clone(),
+        };
+
+        cx.simulate_event(down(true));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 0, "the held Enter does not confirm");
+
+        cx.simulate_event(down(false));
+        cx.simulate_event(down(true));
+        cx.simulate_event(up());
+        assert_eq!(confirmed.get(), 1, "a fresh press confirms once");
+    }
+
+    /// An Enter that arrives before the dialog's first frame settles focus must
+    /// not confirm a dialog the user has not seen, whatever its OK variant.
+    #[gpui::test]
+    fn enter_before_the_first_frame_does_not_confirm(cx: &mut TestAppContext) {
+        for (variant, expected) in [
+            (ButtonVariant::Danger, (0, 1)),
+            (ButtonVariant::Primary, (1, 0)),
+        ] {
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let (ok, cancel) = (counts.clone(), counts.clone());
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (ok.clone(), cancel.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(variant)
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                });
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            });
+            assert_eq!(counts.get(), (0, 0), "{variant:?} before the first frame");
+            assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(counts.get(), expected, "{variant:?} once drawn");
+        }
+    }
+
+    /// Changing the OK variant while the alert is open keeps the focused
+    /// button focused, so Enter still runs that button.
+    #[gpui::test]
+    fn changing_the_ok_variant_keeps_the_focused_button(cx: &mut TestAppContext) {
+        for (from, to, expected) in [
+            (ButtonVariant::Danger, ButtonVariant::Primary, (0, 1)),
+            (ButtonVariant::Primary, ButtonVariant::Danger, (1, 0)),
+        ] {
+            let cx = &mut window(cx, size(px(1000.), px(800.)));
+            let variant = Rc::new(Cell::new(from));
+            let current = variant.clone();
+            let counts = Rc::new(Cell::new((0usize, 0usize)));
+            let result = counts.clone();
+            cx.update(|window, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (ok, cancel) = (counts.clone(), counts.clone());
+                    alert
+                        .title("Continue?")
+                        .confirm()
+                        .ok_variant(current.get())
+                        .on_ok(move |_, _, _| {
+                            ok.set((ok.get().0 + 1, ok.get().1));
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            cancel.set((cancel.get().0, cancel.get().1 + 1));
+                            true
+                        })
+                })
+            });
+            cx.run_until_parked_with_frame();
+            frame(cx);
+            frame(cx);
+            variant.set(to);
+            cx.update(|window, _| window.refresh());
+            frame(cx);
+            frame(cx);
+            press_key(cx, "enter");
+            assert_eq!(result.get(), expected, "{from:?} to {to:?}");
+        }
     }
 
     /// Only a control that acts on Enter keeps it: a focused element with no
     /// click handler or Enter binding leaves the key to the dialog's confirm.
     #[gpui::test]
     fn enter_on_a_focused_element_that_ignores_it_confirms(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let confirm_cb = confirmed.clone();
         let focus = cx.update(|_, cx| cx.focus_handle());
@@ -2451,7 +2707,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_inside_a_popover_in_a_dialog_does_not_confirm(cx: &mut TestAppContext) {
         use crate::popover::Popover;
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let confirm_cb = confirmed.clone();
         let focus = cx.update(|_, cx| cx.focus_handle());
@@ -2498,7 +2754,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_bound_by_a_focused_element_does_not_confirm(cx: &mut TestAppContext) {
         gpui::actions!(dialog_test, [Submit]);
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| {
             cx.bind_keys([gpui::KeyBinding::new(
                 "enter",
@@ -2543,7 +2799,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_on_a_focused_clickable_element_does_not_confirm(cx: &mut TestAppContext) {
         use crate::rating::Rating;
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let picks = Rc::new(std::cell::RefCell::new(Vec::new()));
         let confirm_cb = confirmed.clone();
@@ -2593,7 +2849,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_in_a_single_line_input_confirms_the_dialog(cx: &mut TestAppContext) {
         use crate::input::{Input, InputState};
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let state = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
         let input = state.clone();
@@ -2612,7 +2868,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_in_a_submitting_textarea_confirms_the_dialog(cx: &mut TestAppContext) {
         use crate::input::{Textarea, TextareaState};
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let state = cx
             .update(|window, cx| cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true)));
@@ -2636,7 +2892,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn enter_in_a_textarea_inserts_a_newline_without_confirming(cx: &mut TestAppContext) {
         use crate::input::{Textarea, TextareaState};
-        let cx = window(cx, size(px(1000.), px(800.)));
+        let cx = &mut window(cx, size(px(1000.), px(800.)));
         let confirmed = Rc::new(Cell::new(0usize));
         let state = cx.update(|window, cx| cx.new(|cx| TextareaState::new(window, cx)));
         let input = state.clone();

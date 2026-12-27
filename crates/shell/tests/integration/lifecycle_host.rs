@@ -1,6 +1,7 @@
 #![cfg(feature = "components")]
 
 use crate::support;
+use gpui::TestBackgroundExecutorExt;
 
 use crate::typed_child;
 

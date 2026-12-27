@@ -99,7 +99,7 @@ export default class TokenHost extends View {
     let view = mounted.borrow().clone().unwrap();
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let draw = |context: &mut VisualTestContext| {
-        context.run_until_parked();
+        context.run_until_parked_with_frame();
         context.update(|window, cx| window.draw(cx).clear(cx));
         context.update(|_, cx| {
             assert_eq!(view.read(cx).build_error(), None);
@@ -113,7 +113,7 @@ export default class TokenHost extends View {
         "rerender preserves identity"
     );
     context.simulate_mouse_move(point(px(65.), px(16.)), None, Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     let result = draw(&mut context);
     assert!(result.contains("hover=true:3-5:a"), "{result}");
     context.simulate_click(point(px(65.), px(16.)), Modifiers::default());

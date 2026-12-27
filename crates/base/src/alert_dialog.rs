@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Action, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div,
+    Action, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Window, div,
 };
 use smallvec::SmallVec;
 
@@ -87,16 +87,8 @@ impl AlertDialogTrigger {
     }
 }
 impl RenderOnce for AlertDialogTrigger {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(handle) = self.handle.as_ref() {
-                    handle.set_open(true, DialogChangeReason::TriggerPress, window, cx);
-                }
-                (self.open)(window, cx);
-                cx.stop_propagation();
-            })
-            .child(self.trigger)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::dialog::trigger_element(self.trigger, self.handle, self.open, window, cx)
     }
 }
 
@@ -328,6 +320,11 @@ impl AlertDialog {
         self
     }
     #[doc(hidden)]
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.0 = self.0.accessibility_id(id);
+        self
+    }
+    #[doc(hidden)]
     pub fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
         self.0 = self.0.accessibility_description(description);
         self
@@ -387,10 +384,11 @@ mod tests {
     fn backdrop_is_not_closable_by_default(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let close_requested = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let close_requested = close_requested.clone();
             move |_, _| Harness { close_requested }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_click(point(px(20.), px(20.)), Default::default());
@@ -416,10 +414,11 @@ mod tests {
 
         cx.update(crate::init);
         let bounds = Rc::new(Cell::new(Bounds::default()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let bounds = bounds.clone();
             move |_, _| TopLeft(bounds)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert_eq!(bounds.get().origin, point(px(0.), px(0.)));
@@ -487,7 +486,7 @@ mod tests {
         });
         let (o, confirmed_in, cancelled_in) =
             (outside.clone(), confirmed.clone(), cancelled.clone());
-        let (_, cx) = cx.add_window_view(move |window, cx| {
+        let (_, mut cx) = cx.add_window_view(move |window, cx| {
             let view = cx.new(|_| Harness {
                 outside: o,
                 confirmed: confirmed_in,
@@ -495,6 +494,7 @@ mod tests {
             });
             crate::Root::new(view, window, cx)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             outside.focus(window, cx);
             window.draw(cx).clear(cx);

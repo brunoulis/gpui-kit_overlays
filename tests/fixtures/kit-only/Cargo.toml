@@ -12,3 +12,12 @@ gpui-kit = { path = "../../../crates/kit", default-features = false, features = 
 [features]
 default = ["official"]
 official = ["gpui-kit/gpui-pre"]
+
+# A workspace of its own does not see the root's patches: keep in step with them.
+[patch.crates-io]
+gpui = { path = "../../../../gpui_overlays-paceforge/crates/gpui" }
+gpui_platform = { path = "../../../../gpui_overlays-paceforge/crates/gpui_platform" }
+gpui_platform_apple = { path = "../../../../gpui_overlays-paceforge/crates/gpui_platform_apple" }
+gpui_platform_web = { path = "../../../../gpui_overlays-paceforge/crates/gpui_platform_web" }
+gpui_sum_tree = { path = "../../../../gpui_overlays-paceforge/crates/sum_tree" }
+gpui-pre-macros = { path = "../../../crates/gpui-pre-macros" }

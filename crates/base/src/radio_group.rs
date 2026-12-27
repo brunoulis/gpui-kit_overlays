@@ -364,7 +364,8 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        let (_, mut cx) = cx.add_window_view(|_, _| Probe);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let json = cx
@@ -421,21 +422,21 @@ mod tests {
         }
     }
 
-    struct Fixture<'a> {
-        cx: &'a mut VisualTestContext,
+    struct Fixture {
+        cx: VisualTestContext,
         view: gpui::Entity<Harness>,
         changes: Rc<RefCell<Vec<usize>>>,
         after: FocusHandle,
     }
 
-    impl Fixture<'_> {
+    impl Fixture {
         fn draw(&mut self) {
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
         }
 
         fn checked(&mut self) -> Option<usize> {
             self.cx.run_until_parked();
-            self.view.read_with(self.cx, |this, _| this.checked)
+            self.view.read_with(&self.cx, |this, _| this.checked)
         }
 
         /// The radio that has focus, found by asking Space to check it.
@@ -443,7 +444,7 @@ mod tests {
             self.draw();
             self.changes.borrow_mut().clear();
             // Force the focused radio unchecked so Space reports it.
-            self.view.update(self.cx, |this, cx| {
+            self.view.update(&mut self.cx, |this, cx| {
                 this.checked = None;
                 cx.notify();
             });
@@ -456,9 +457,9 @@ mod tests {
         }
     }
 
-    fn fixture(cx: &mut TestAppContext, axis: Axis, checked: Option<usize>) -> Fixture<'_> {
+    fn fixture(cx: &mut TestAppContext, axis: Axis, checked: Option<usize>) -> Fixture {
         let changes: Rc<RefCell<Vec<usize>>> = Rc::default();
-        let (view, cx) = cx.add_window_view({
+        let (view, mut visual) = cx.add_window_view({
             let changes = changes.clone();
             move |window, cx| {
                 let before = cx.focus_handle().tab_stop(true);
@@ -472,6 +473,7 @@ mod tests {
                 }
             }
         });
+        let cx = &mut visual;
         let after = view.read_with(cx, |this, _| this.after.clone());
         // The first frame chooses the tab stop and schedules a next-frame refresh.
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -481,7 +483,7 @@ mod tests {
         });
         cx.update(|window, cx| window.focus_next(cx));
         Fixture {
-            cx,
+            cx: visual,
             view,
             changes,
             after,
@@ -552,7 +554,7 @@ mod tests {
 
     #[gpui::test]
     fn only_one_radio_is_a_tab_stop(cx: &mut TestAppContext) {
-        let f = fixture(cx, Axis::Vertical, Some(3));
+        let mut f = fixture(cx, Axis::Vertical, Some(3));
         f.cx.update(|window, cx| {
             window.focus_next(cx);
             assert!(f.after.is_focused(window), "one stop: Tab leaves at once");
@@ -566,7 +568,7 @@ mod tests {
     #[gpui::test]
     fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
         let changes: Rc<RefCell<Vec<usize>>> = Rc::default();
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |window, cx| {
                 let before = cx.focus_handle().tab_stop(true);
@@ -580,6 +582,7 @@ mod tests {
                 }
             }
         });
+        let cx = &mut cx;
         let after = view.read_with(cx, |this, _| this.after.clone());
 
         cx.run_until_parked();
@@ -588,7 +591,7 @@ mod tests {
             scheduled > 0,
             "prepaint must schedule a follow-up frame when the tab stop changes"
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             cx.update(|window, cx| window.simulate_next_frame(cx)),
             0,

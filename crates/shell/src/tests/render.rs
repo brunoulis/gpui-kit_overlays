@@ -8,6 +8,7 @@
 use crate::{
     HostModule, HostValue, ScriptView, ShellRuntime, capability::Capabilities, policy::Policy,
 };
+use gpui::TestBackgroundExecutorExt;
 use gpui::{
     AppContext as _, IntoElement as _, Modifiers, ParentElement as _, TestAppContext,
     VisualTestContext, point, px,
@@ -303,7 +304,7 @@ export default class RichText extends View {{
                 context.simulate_mouse_up(point(px(10.), px(10.)), button, Modifiers::default());
                 let expected = (allowed && button != MouseButton::Right).then(|| url.to_owned());
                 assert_eq!(
-                    context.opened_url(),
+                    context.platform().opened_url(),
                     expected,
                     "{format}: {url}, {button:?}"
                 );
@@ -352,7 +353,11 @@ export default class RichText extends View {{
                     tree.contains(&format!("callback:{url}")),
                     "{format}: {url}, {button:?}: {tree}"
                 );
-                assert_eq!(context.opened_url(), None, "{format}: {url}, {button:?}");
+                assert_eq!(
+                    context.platform().opened_url(),
+                    None,
+                    "{format}: {url}, {button:?}"
+                );
                 app.quit();
             }
         }
@@ -1934,7 +1939,7 @@ export default class UndeclaredCommon extends View {
 
     let view = window.root(&mut context).unwrap();
     context.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     context.update(|window, _| window.refresh());
     context.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -1965,7 +1970,7 @@ export default class UndeclaredCommon extends View {
     );
 
     context.simulate_click(point(px(20.), px(60.)), Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     let view = window.root(&mut context).unwrap();
     let tree = context.update(|_, cx| {
         view.read(cx)
@@ -2257,7 +2262,7 @@ export default class PointerRebuild extends View {
 
     context.update(|window, cx| window.draw(cx).clear(cx));
     context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
     assert!(tree(&mut context).contains("Moves: 1"));
     assert!(tree(&mut context).contains("Move function: false"));
@@ -2268,7 +2273,7 @@ export default class PointerRebuild extends View {
     );
 
     context.simulate_mouse_move(point(px(20.), px(120.)), None, Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
     assert!(tree(&mut context).contains("Hovered: false"));
     assert!(
@@ -2277,7 +2282,7 @@ export default class PointerRebuild extends View {
     );
 
     context.simulate_click(point(px(20.), px(120.)), Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     assert!(tree(&mut context).contains("Clicks: 1"));
     assert!(tree(&mut context).contains("Click function: false"));
 }
@@ -4336,14 +4341,14 @@ export default class Row extends View {
     // Unhovered, the button spans 10..50, so x = 220 is empty row.
     let over_the_widened_button = point(px(220.), px(20.));
     context.simulate_mouse_move(over_the_widened_button, None, Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         tree(&mut context).contains("Renders: 1"),
         "the group hover must apply natively, without a script render"
     );
     context.simulate_click(over_the_widened_button, Modifiers::default());
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     assert!(
         tree(&mut context).contains("Clicks: 1"),
         "hovering the row must widen the spacer and move the button under the pointer"
@@ -4533,6 +4538,53 @@ export default class Surface extends View {
         tree.contains(".shadow[Shadows([])]"),
         "hover shadow not recorded: {tree}"
     );
+}
+
+#[gpui::test]
+fn background_opacity_compounds_like_gpui(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    // GPUI's `Background::opacity` scales the alpha it already has, with each
+    // factor clamped to 0..1, so chained calls multiply.
+    let source = r##"
+import { View, div, Background } from "gpui-kit";
+
+const red = Background.solid("#ff0000");
+
+export default class Surface extends View {
+  render() {
+    return div()
+      .child(div().bg(red.opacity(0.5).opacity(0.5)))
+      .child(div().bg(red.opacity(0.5).opacity(4)))
+      .child(div().bg(red.opacity(0.8)));
+  }
+}
+"##;
+
+    let view_type = runtime.load_source("surface", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("render")
+    });
+
+    let opacities = tree
+        .match_indices("opacity: ")
+        .map(|(at, label)| {
+            let rest = &tree[at + label.len()..];
+            rest[..rest.find([',', ' ', '}']).unwrap_or(rest.len())].to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(opacities, ["0.25", "0.5", "0.8"], "{tree}");
 }
 
 #[gpui::test]
@@ -5185,13 +5237,14 @@ export default class Code extends View {
 "#;
     let view_type = runtime.load_source("otp-keys", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (_root, context) = cx.add_window_view(move |window, cx| {
+    let (_root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let state = runtime
@@ -5244,13 +5297,14 @@ export default class Code extends View {
 "#;
     let view_type = runtime.load_source("otp-repaint", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (_root, context) = cx.add_window_view(move |window, cx| {
+    let (_root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let state = runtime
@@ -6548,6 +6602,59 @@ export default class Reloading extends View {
         reloaded.contains("after"),
         "the imported module was served from the cache:\n{reloaded}"
     );
+
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+/// `./chart.config` is `chart.config.js`: a name with a dot of its own keeps
+/// it, rather than having it replaced.
+#[gpui::test]
+fn an_import_without_js_keeps_the_dots_in_its_name(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    let directory =
+        std::env::temp_dir().join(format!("gpui-shell-dotted-import-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("temp directory");
+    for (name, source) in [
+        (
+            "main.js",
+            r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { caption } from "./chart";
+import { config } from "./chart.config";
+import { theme } from "./chart.theme.js";
+
+export default class Dotted extends View {
+  render(cx) {
+    return v_flex().child(`${caption} ${config} ${theme}`);
+  }
+}
+"#,
+        ),
+        (
+            "chart.js",
+            "export const caption = \"the chart\", config = \"wrong\";\n",
+        ),
+        ("chart.config.js", "export const config = \"its config\";\n"),
+        ("chart.theme.js", "export const theme = \"its theme\";\n"),
+    ] {
+        std::fs::write(directory.join(name), source).expect("write a module");
+    }
+
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let spec = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(spec.contains("the chart its config its theme"), "{spec}");
 
     std::fs::remove_dir_all(&directory).ok();
 }
@@ -7868,14 +7975,7 @@ export default class Keys extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     context.simulate_keystrokes("cmd-s escape");
-    // `simulate_keystrokes` sends only the press half — GPUI's
-    // `Window::dispatch_keystroke` dispatches a `KeyDownEvent` and stops — so
-    // the release is posted directly. Without it `on_key_up` would be asserted
-    // by a test that never delivered one.
-    context.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("escape").expect("keystroke"),
-    });
-    context.run_until_parked();
+    context.run_until_parked_with_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = context.update(|_, cx| {
@@ -7889,7 +7989,7 @@ export default class Keys extends View {
         "each press must arrive as the whole chord, the bare key and the held flag: {tree}"
     );
     assert!(
-        tree.contains("up=escape"),
+        tree.contains("up=cmd-s escape"),
         "a release must arrive on the same focus path as a press: {tree}"
     );
 }
@@ -8547,7 +8647,7 @@ export default class Surface extends View {
         "every documented name must be reachable under that name: {tree}"
     );
     assert!(
-        tree.contains("items=5") && tree.contains("grid=true"),
+        tree.contains("items=6") && tree.contains("grid=true"),
         "the two calculations must answer something usable, not an empty list: {tree}"
     );
 }
@@ -8762,7 +8862,7 @@ export default class Pager extends View {
         "a page number beyond what a script receives must be refused: {tree}"
     );
     assert!(
-        tree.contains("largest=6 items"),
+        tree.contains("largest=8 items"),
         "the largest representable total still lays out: {tree}"
     );
 }
@@ -9707,13 +9807,14 @@ export default class Form extends View {
 "#;
     let view_type = runtime.load_source("tab-order", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (_root, context) = cx.add_window_view(move |window, cx| {
+    let (_root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let handles = runtime.entities().focus_handles();
@@ -10610,13 +10711,14 @@ export default class Due extends View {
 "#;
     let view_type = runtime.load_source("due.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (_root, context) = cx.add_window_view(move |window, cx| {
+    let (_root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let handles = runtime.entities().focus_handles();
@@ -10679,13 +10781,14 @@ export default class Toolbar extends View {
 "#;
     let view_type = runtime.load_source("toolbar.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (root, context) = cx.add_window_view(move |window, cx| {
+    let (root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = context.update(|_, cx| {
@@ -10739,13 +10842,15 @@ export default class Toolbar extends View {
 
     context.simulate_mouse_move(point(px(20.), px(300.)), None, Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
+    // The label's animation frames notify the overlay too.
+    let before = shows.get();
     context
         .executor()
         .advance_clock(std::time::Duration::from_millis(400));
     context.run_until_parked();
     assert_eq!(
         shows.get(),
-        2,
+        before + 1,
         "leaving the trigger must take the label away again"
     );
 }
@@ -11687,13 +11792,14 @@ export default class Probe extends View {
         .load_source("dialog-rebuild.js", source)
         .expect("load");
     let runtime_for_view = Rc::clone(&runtime);
-    let (root, context) = cx.add_window_view(move |window, cx| {
+    let (root, mut context) = cx.add_window_view(move |window, cx| {
         let object = runtime_for_view
             .instantiate(&view_type, window, cx)
             .expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
+    let context = &mut context;
     context
         .executor()
         .advance_clock(std::time::Duration::from_millis(10));

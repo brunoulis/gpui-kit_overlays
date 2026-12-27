@@ -62,6 +62,7 @@ pub struct Select {
     focus_handle: Option<FocusHandle>,
     content_focus_handle: Option<FocusHandle>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     accessibility_value: Option<SharedString>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -82,6 +83,7 @@ impl Select {
             focus_handle: None,
             content_focus_handle: None,
             accessibility_label: None,
+            accessibility_id: None,
             accessibility_value: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
@@ -113,6 +115,12 @@ impl Select {
     /// Supplies the focus handle that receives keyboard navigation while open.
     pub fn content_focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
         self.content_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -253,6 +261,7 @@ impl RenderOnce for Select {
             open,
             disabled,
             label: self.accessibility_label.clone(),
+            accessibility_id: self.accessibility_id.clone(),
             activate: activate.clone(),
             claimed: Cell::new(false),
         });
@@ -264,6 +273,7 @@ impl RenderOnce for Select {
                     .when_some(self.accessibility_label, |this, label| {
                         this.aria_label(label)
                     })
+                    .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
                     .when_some(self.accessibility_value, |this, value| {
                         this.aria_value(value)
                     })
@@ -383,6 +393,7 @@ pub(crate) struct EditableTrigger {
     open: bool,
     disabled: bool,
     label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     activate: ActionHandler,
     claimed: Cell<bool>,
 }
@@ -398,6 +409,10 @@ impl EditableTrigger {
 
     pub(crate) fn label(&self) -> Option<&SharedString> {
         self.label.as_ref()
+    }
+
+    pub(crate) fn accessibility_id(&self) -> Option<&SharedString> {
+        self.accessibility_id.as_ref()
     }
 
     pub(crate) fn activate(&self, window: &mut Window, cx: &mut App) {
@@ -609,9 +624,9 @@ mod tests {
     fn harness(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (&mut VisualTestContext, gpui::Entity<SelectHarness>) {
+    ) -> (VisualTestContext, gpui::Entity<SelectHarness>) {
         cx.update(crate::init);
-        let (state, cx) = cx.add_window_view(move |_, cx| SelectHarness::new(disabled, cx));
+        let (state, mut cx) = cx.add_window_view(move |_, cx| SelectHarness::new(disabled, cx));
         cx.update(|window, cx| {
             state.focus_handle(cx).focus(window, cx);
             window.draw(cx).clear(cx);
@@ -621,7 +636,8 @@ mod tests {
 
     #[gpui::test]
     fn arrows_open_and_transfer_focus_to_content(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
 
         cx.simulate_keystrokes("down");
         cx.update(|window, cx| {
@@ -639,7 +655,8 @@ mod tests {
 
     #[gpui::test]
     fn confirm_opens_a_closed_select(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
 
         cx.simulate_keystrokes("enter");
         cx.update(|window, cx| {
@@ -650,7 +667,8 @@ mod tests {
 
     #[gpui::test]
     fn space_opens_and_confirms_a_non_searchable_select(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_keystrokes("space");
         cx.update(|window, cx| {
             assert!(state.read(cx).open);
@@ -669,7 +687,8 @@ mod tests {
 
     #[gpui::test]
     fn space_in_a_select_search_input_remains_text(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
         let input = cx.update(|window, cx| {
             let input = cx.new(|cx| InputState::new(window, cx));
             state.update(cx, |state, cx| {
@@ -700,7 +719,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_closes_and_restores_trigger_focus(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
 
         cx.simulate_keystrokes("down escape");
         cx.update(|window, cx| {
@@ -729,7 +749,8 @@ mod tests {
     /// shared path through the route a test can reach.
     #[gpui::test]
     fn every_close_dismisses_before_it_closes(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
 
         cx.simulate_keystrokes("down escape");
         assert_eq!(
@@ -743,7 +764,8 @@ mod tests {
 
     #[gpui::test]
     fn disabled_select_is_not_keyboard_interactive(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, true);
+        let (mut cx, state) = harness(cx, true);
+        let cx = &mut cx;
 
         cx.simulate_keystrokes("down enter space");
         assert!(!state.read_with(cx, |state, _| state.open));
@@ -767,6 +789,7 @@ mod tests {
                     Select::new("enabled")
                         .open(true)
                         .accessibility_label("Programming language")
+                        .accessibility_id("prefs.language")
                         .accessibility_value("Rust"),
                     // Open, so the expanded assertion below says something
                     // about `disabled` rather than about the default open state.
@@ -789,10 +812,11 @@ mod tests {
         }
 
         let nodes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let nodes = nodes.clone();
             |_, _| Probe(nodes)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let nodes = nodes.borrow();
         let [enabled, disabled, closed, disabled_closed] = &nodes[..] else {
@@ -800,6 +824,7 @@ mod tests {
         };
 
         assert_eq!(enabled.label(), Some("Programming language"));
+        assert_eq!(enabled.author_id(), Some("prefs.language"));
         assert_eq!(enabled.value(), Some("Rust"));
         assert_eq!(enabled.is_expanded(), Some(true));
         assert_eq!(
@@ -821,7 +846,8 @@ mod tests {
 
     #[gpui::test]
     fn confirm_is_consumed_when_opening_and_accepting(cx: &mut TestAppContext) {
-        let (cx, state) = harness(cx, false);
+        let (mut cx, state) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes("enter");

@@ -175,13 +175,14 @@ mod tests {
     #[gpui::test]
     fn mouse_drag_scrolls_and_stretches_the_example_list(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (view, cx) = cx.add_window_view(|_, _| Example {
+        let (view, mut cx) = cx.add_window_view(|_, _| Example {
             list: ListState::new(120, ListAlignment::Top, px(200.)).measure_all(),
             short: ScrollHandle::new(),
             enabled: true,
             generation: 0,
             drag: None,
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let handle = view.read_with(cx, |view, _| view.list.clone());
         let bounds = handle.viewport_bounds();

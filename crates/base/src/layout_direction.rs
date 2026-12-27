@@ -89,12 +89,7 @@ pub(crate) fn init(cx: &mut App) {
     if cx.has_global::<GlobalLayoutDirection>() {
         return;
     }
-    let is_test = cx
-        .background_executor()
-        .scheduler_executor()
-        .scheduler()
-        .as_test()
-        .is_some();
+    let is_test = cx.background_executor().is_test();
     let direction = if is_test {
         LayoutDirection::Ltr
     } else {
@@ -321,7 +316,8 @@ mod tests {
             (LayoutDirection::Rtl, px(0.)),
         ] {
             cx.update(|cx| direction.set_global(cx));
-            let (_, window) = cx.add_window_view(|_, _| Row);
+            let (_, mut window) = cx.add_window_view(|_, _| Row);
+            let window = &mut window;
             window.update(|window, cx| window.draw(cx).clear(cx));
             let item = window.debug_bounds("item").expect("item not rendered");
             assert_eq!(item.left(), expected_left, "{direction:?}");

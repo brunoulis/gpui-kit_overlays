@@ -39,7 +39,7 @@ use super::{
     editor_seam::{self, EditorSink},
     format::markdown,
     markdown_ext::MarkdownExtensions,
-    node::NodeContext,
+    node::{DocumentRenderConfig, NodeContext},
 };
 
 pub use super::node::{
@@ -75,7 +75,10 @@ impl RenderContext {
     pub fn new(style: TextViewStyle) -> Self {
         Self {
             node: NodeContext {
-                style: Arc::new(style),
+                render: DocumentRenderConfig {
+                    style: Arc::new(style),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         }
@@ -86,16 +89,18 @@ impl RenderContext {
     where
         F: Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync + 'static,
     {
-        self.node.code_block_highlighter = Some(Arc::new(highlighter));
+        self.node.render.code_block_highlighter = Some(Arc::new(highlighter));
         self
     }
 
     /// Resolves document image URIs. The host owns resource access policy.
+    /// Return the URL unchanged, `uri.clone().into()`, to keep Base's default URI and
+    /// data URL handling for that image.
     pub fn with_image_source<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&SharedUri) -> ImageSource + Send + Sync + 'static,
     {
-        self.node.image_source = Some(Arc::new(resolver));
+        self.node.render.image_source = Some(Arc::new(resolver));
         self
     }
 
@@ -115,7 +120,7 @@ impl RenderContext {
         identifier: impl Into<SharedString>,
         link: LinkMark,
     ) -> Self {
-        self.node.link_refs.insert(identifier.into(), link);
+        self.node.add_ref(identifier.into(), link);
         self
     }
 
@@ -129,8 +134,11 @@ impl RenderContext {
             .unwrap_or_else(|| TextViewStyle::from_theme(&theme));
         Self {
             node: NodeContext {
-                style: Arc::new(style),
-                code_block_highlighter: defaults.and_then(|d| d.code_block_highlighter()),
+                render: DocumentRenderConfig {
+                    style: Arc::new(style),
+                    code_block_highlighter: defaults.and_then(|d| d.code_block_highlighter()),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         }
@@ -138,7 +146,7 @@ impl RenderContext {
 
     /// Replaces the text style.
     pub fn with_style(mut self, style: TextViewStyle) -> Self {
-        self.node.style = Arc::new(style);
+        self.node.render.style = Arc::new(style);
         self
     }
 
@@ -177,7 +185,7 @@ impl RenderContext {
 
     /// The text style blocks render with.
     pub fn style(&self) -> &TextViewStyle {
-        &self.node.style
+        &self.node.render.style
     }
 }
 
@@ -876,7 +884,7 @@ mod tests {
     ) -> (HashMap<u64, LeafGeometry>, R) {
         cx.update(crate::init);
         let out = Geometries::default();
-        let (_, vcx) = cx.add_window_view({
+        let (_, mut vcx) = cx.add_window_view({
             let out = out.clone();
             move |_, _| Host {
                 blocks,
@@ -888,6 +896,7 @@ mod tests {
                 render_context: None,
             }
         });
+        let vcx = &mut vcx;
         settle(vcx);
         let inspected = vcx.update(|window, _| inspect(window));
         (out.take(), inspected)
@@ -919,7 +928,7 @@ mod tests {
     fn render_local_foregrounds_keep_reused_leaf_geometry(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let out = Geometries::default();
-        let (host, vcx) = cx.add_window_view({
+        let (host, mut vcx) = cx.add_window_view({
             let out = out.clone();
             move |_, cx| {
                 let mut mixed = plain("a中😀").with_leaf_key(2);
@@ -943,6 +952,7 @@ mod tests {
                 }
             }
         });
+        let vcx = &mut vcx;
         settle(vcx);
         let before = out.borrow().clone();
         for color in [Some(gpui::blue()), None] {
@@ -1319,7 +1329,7 @@ mod tests {
     fn geometry_is_an_immutable_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let out = Geometries::default();
-        let (host, vcx) = cx.add_window_view({
+        let (host, mut vcx) = cx.add_window_view({
             let out = out.clone();
             move |_, _| Host {
                 blocks: vec![BlockNode::Paragraph(
@@ -1334,6 +1344,7 @@ mod tests {
                 render_context: None,
             }
         });
+        let vcx = &mut vcx;
         settle(vcx);
         let old = out.borrow()[&1].clone();
         let before = old.bounds();
@@ -1417,7 +1428,7 @@ mod tests {
             BlockNode::Paragraph(plain("unkeyed")),
             BlockNode::Paragraph(mixed.with_leaf_key(2)),
         ];
-        let (_, vcx) = cx.add_window_view({
+        let (_, mut vcx) = cx.add_window_view({
             let sink: Rc<dyn EditorSink> = recorder.clone();
             move |_, _| Host {
                 blocks,
@@ -1429,6 +1440,7 @@ mod tests {
                 render_context: None,
             }
         });
+        let vcx = &mut vcx;
         settle(vcx);
         let asked = recorder.asked.borrow();
         assert!(asked.contains(&1) && asked.contains(&2), "{asked:?}");

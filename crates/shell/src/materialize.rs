@@ -3794,6 +3794,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
 #[cfg(test)]
 mod motion_identity_tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
 
     #[test]
     fn a_stale_hover_exit_is_suppressed_but_a_real_exit_is_dispatched() {
@@ -3993,7 +3994,7 @@ mod motion_identity_tests {
             let samples = samples.clone();
             move |_, _| LoopView { motions, samples }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let last = |samples: &RefCell<Vec<Option<f32>>>| {
             samples.borrow().last().copied().flatten().unwrap()
         };
@@ -4004,7 +4005,7 @@ mod motion_identity_tests {
             let frames = window
                 .update(cx, |_, window, cx| window.simulate_next_frame(cx))
                 .unwrap();
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(frames, 1, "a loop asks for the next frame by itself");
             last(&samples)
         };

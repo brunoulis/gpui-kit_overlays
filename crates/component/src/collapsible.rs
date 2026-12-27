@@ -107,13 +107,15 @@ mod tests {
 
     #[gpui::test]
     fn facade_preserves_vertical_layout_and_visibility(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Harness(true));
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness(true));
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let trigger = cx.debug_bounds("collapsible-trigger").unwrap();
         let content = cx.debug_bounds("collapsible-content").unwrap();
         assert!(trigger.origin.y < content.origin.y);
 
-        let (_, cx) = cx.add_window_view(|_, _| Harness(false));
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness(false));
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("collapsible-trigger").is_some());
         assert!(cx.debug_bounds("collapsible-content").is_none());
@@ -138,7 +140,8 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| MotionHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| MotionHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         // The collapsed reveal keeps the content mounted to measure it, but
         // does not paint it, so it stays out of Tab order (#4847).

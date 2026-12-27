@@ -433,7 +433,7 @@ mod tests {
     fn the_popup_surface_blocks_the_panel_it_covers(cx: &mut gpui::TestAppContext) {
         let background_hovered = Rc::new(Cell::new(false));
         let content_hovered = Rc::new(Cell::new(false));
-        let (_, window) = cx.add_window_view({
+        let (_, mut window) = cx.add_window_view({
             let background_hovered = background_hovered.clone();
             let content_hovered = content_hovered.clone();
             move |_, _| OcclusionHarness {
@@ -441,6 +441,7 @@ mod tests {
                 content_hovered,
             }
         });
+        let window = &mut window;
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -494,7 +495,8 @@ mod tests {
     /// each row that shows. Opened, it places its content at once.
     #[gpui::test]
     fn a_closed_popup_asks_for_no_frame_and_opens_at_once(cx: &mut gpui::TestAppContext) {
-        let (view, window) = cx.add_window_view(|_, _| ClosedHarness { open: false });
+        let (view, mut window) = cx.add_window_view(|_, _| ClosedHarness { open: false });
+        let window = &mut window;
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert_eq!(window.simulate_next_frame(cx), 0, "no frame was asked for");
@@ -522,7 +524,8 @@ mod tests {
 
     #[gpui::test]
     fn trigger_capture_enables_deferred_content_on_the_next_frame(cx: &mut gpui::TestAppContext) {
-        let (_, window) = cx.add_window_view(|_, _| Harness);
+        let (_, mut window) = cx.add_window_view(|_, _| Harness);
+        let window = &mut window;
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.update(|window, cx| window.draw(cx).clear(cx));
 

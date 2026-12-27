@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use gpui::{
@@ -12,7 +12,10 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
+use crate::{
+    beyond_window::extends_beyond_window, input::AnyInputState, menu::PopupMenu, root::WindowState,
+    window_border::popup_must_avoid_shadow,
+};
 
 actions!(
     menu,
@@ -29,7 +32,10 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// Where a trigger is, as last painted, for the keyboard to open its menu.
-pub(crate) type KeyboardTrigger = Rc<RefCell<Option<Rc<Trigger>>>>;
+///
+/// The painted frame owns the trigger. A view keeps this handle in its own state, and the trigger's builder usually
+/// captures that view: a strong handle here would keep the view alive after its window is gone.
+pub(crate) type KeyboardTrigger = Rc<RefCell<Weak<Trigger>>>;
 
 /// Open the menu of `trigger` from the keyboard at `at`, a window position inside it, as a right click there would.
 /// Whether it had been painted, and so could be opened.
@@ -39,7 +45,7 @@ pub(crate) fn open_at_position(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let Some(trigger) = trigger.borrow().clone() else {
+    let Some(trigger) = trigger.borrow().upgrade() else {
         return false;
     };
     open_menu(&trigger, at, window, cx);
@@ -54,7 +60,7 @@ pub(crate) fn open_from_keyboard(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let Some(trigger) = trigger.borrow().clone() else {
+    let Some(trigger) = trigger.borrow().upgrade() else {
         return false;
     };
     let bounds = trigger.hitbox.bounds;
@@ -260,18 +266,27 @@ struct DeferredMenu {
 }
 
 impl DeferredMenu {
-    fn build_menu(&self, window: &mut Window, _: &App) -> AnyElement {
-        deferred(anchored().child(self.scroll_blocker(window).child(self.menu())))
+    fn build_menu(&self, window: &mut Window, cx: &App) -> AnyElement {
+        deferred(anchored().child(self.scroll_blocker(window).child(self.menu(window, cx))))
             .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
             .into_any()
     }
 
-    fn menu(&self) -> impl IntoElement + use<> {
+    fn menu(&self, window: &Window, cx: &App) -> AnyElement {
+        const EDGE_MARGIN: Pixels = px(8.);
+
+        if popup_must_avoid_shadow(extends_beyond_window(cx), window) {
+            return gpui_base::Positioner::corner(self.anchor, self.position)
+                .margin(EDGE_MARGIN)
+                .child(self.menu_view.clone())
+                .into_any_element();
+        }
         anchored()
             .position(self.position)
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(EDGE_MARGIN)
             .anchor(self.anchor)
             .child(self.menu_view.clone())
+            .into_any_element()
     }
 
     /// Covers the window, so that what is behind the open menu does not
@@ -494,7 +509,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             }
         });
 
-        *self.keyboard.borrow_mut() = Some(trigger.clone());
+        *self.keyboard.borrow_mut() = Rc::downgrade(&trigger);
 
         // Triggers painted inside this one record it as their parent, so an
         // inner trigger with nothing to offer can hand the press outward.
@@ -675,6 +690,8 @@ mod tests {
     use super::*;
     use crate::menu::PopupMenuItem;
     use crate::theme::Theme;
+    use gpui::TestBackgroundExecutorExt;
+    use gpui::TestForegroundExecutorExt;
     use gpui::{
         Context, FocusHandle, IntoElement, KeyBinding, Render, TestAppContext, VisualTestContext,
         actions, point, px,
@@ -725,7 +742,7 @@ mod tests {
         });
 
         let received = Rc::new(Cell::new(false));
-        let (root, cx) = cx.add_window_view({
+        let (root, mut cx) = cx.add_window_view({
             let received = received.clone();
             move |window, cx| {
                 let content_focus = cx.focus_handle();
@@ -736,6 +753,7 @@ mod tests {
                 }
             }
         });
+        let cx = &mut cx;
         let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -801,7 +819,7 @@ mod tests {
     fn shift_f10_opens_the_menu_of_the_focused_element(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let received = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let received = received.clone();
             move |window, cx| {
                 let field = cx.focus_handle();
@@ -809,6 +827,7 @@ mod tests {
                 KeyboardRoot { field, received }
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
@@ -885,10 +904,11 @@ mod tests {
     fn item_click_fires_once_from_rows_without_an_id(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let clicked = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicked = clicked.clone();
             move |_, _| RowsRoot { clicked }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
@@ -927,9 +947,10 @@ mod tests {
         let before = cx.update(|cx| cx.leak_detector_snapshot());
 
         {
-            let (_, cx) = cx.add_window_view(|_, _| RowsRoot {
+            let (_, mut cx) = cx.add_window_view(|_, _| RowsRoot {
                 clicked: Rc::new(Cell::new(0)),
             });
+            let cx = &mut cx;
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
             });
@@ -989,7 +1010,7 @@ mod tests {
     fn menu_takes_focus_before_its_first_frame(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let content_focused_at_render = Rc::new(Cell::new(false));
-        let (root, cx) = cx.add_window_view({
+        let (root, mut cx) = cx.add_window_view({
             let content_focused_at_render = content_focused_at_render.clone();
             move |window, cx| {
                 let content_focus = cx.focus_handle();
@@ -1000,6 +1021,7 @@ mod tests {
                 }
             }
         });
+        let cx = &mut cx;
         let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1011,6 +1033,7 @@ mod tests {
             MouseButton::Right,
             Default::default(),
         );
+        cx.run_until_parked_with_frame();
 
         assert!(
             !content_focused_at_render.get(),
@@ -1049,11 +1072,12 @@ mod tests {
     #[gpui::test]
     fn an_empty_menu_leaves_focus_where_it_was(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (root, cx) = cx.add_window_view(|window, cx| {
+        let (root, mut cx) = cx.add_window_view(|window, cx| {
             let content_focus = cx.focus_handle();
             content_focus.focus(window, cx);
             EmptyMenuRoot { content_focus }
         });
+        let cx = &mut cx;
         let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1076,10 +1100,11 @@ mod tests {
             cx.bind_keys([KeyBinding::new("ctrl-c", CopyText, Some(CONTEXT))]);
         });
         let frames = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let frames = frames.clone();
             move |_, _| UnfocusedRoot { frames }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(window.focused(cx).is_none());
@@ -1093,6 +1118,7 @@ mod tests {
             MouseButton::Right,
             Default::default(),
         );
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             frames.get(),
@@ -1141,11 +1167,11 @@ mod tests {
             super::super::popup_menu::init(cx);
         });
         let clicked = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicked = clicked.clone();
             move |_, _| ClickBelowRoot { occlude, clicked }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
@@ -1282,11 +1308,12 @@ mod tests {
         cx.update(crate::init);
         for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
             cx.update(|cx| direction.set_global(cx));
-            let (_, cx) = cx.add_window_view(|window, cx| {
+            let (_, mut cx) = cx.add_window_view(|window, cx| {
                 let field = cx.focus_handle();
                 field.focus(window, cx);
                 StartCornerRoot { field }
             });
+            let cx = &mut cx;
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
             cx.simulate_keystrokes("shift-f10");
@@ -1313,5 +1340,72 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The shadow of a client-decorated window takes no pointer input, so a
+    /// menu opened by the window's corner has to stay inside the visible frame.
+    #[gpui::test]
+    fn the_menu_stays_off_the_window_shadow(cx: &mut TestAppContext) {
+        use gpui_base::test_support::find;
+
+        const SHADOW: Pixels = px(20.);
+
+        struct FullWindowTrigger;
+
+        impl Render for FullWindowTrigger {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .id("trigger")
+                        .size_full()
+                        .context_menu(|menu, _, _| menu.menu("Close", Box::new(RemoveTab))),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            gpui_base::set_popups_beyond_window(false, cx);
+        });
+        let (_, mut cx) = cx.add_window_view(|_, _| FullWindowTrigger);
+        let cx = &mut cx;
+        let handle = cx.update(|window, _| {
+            window.set_client_inset(SHADOW);
+            window.window_handle()
+        });
+        cx.platform()
+            .window(handle)
+            .expect("open window")
+            .simulate_decorations_change(gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu_at = |position: Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                find(window, &[], &"popup-menu".into())
+                    .expect("the right click must open the menu")
+                    .bounds()
+            })
+        };
+
+        // Find the menu's size, then open it where its bottom edge would land on
+        // the shadow without crossing the window's outer edge.
+        let size = menu_at(point(px(100.), px(100.)), cx).size;
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let position = point(
+            viewport.width - size.width - px(2.),
+            viewport.height - size.height - px(2.),
+        );
+        let menu = menu_at(position, cx);
+        assert!(
+            menu.right() <= viewport.width - SHADOW && menu.bottom() <= viewport.height - SHADOW,
+            "the menu {menu:?} must stay off the shadow of a {viewport:?} window"
+        );
     }
 }

@@ -5,7 +5,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, Disableable, Sizable, Size, StyleSized as _, StyledExt as _,
-    ThemeStyled as _, input::input_style,
+    ThemeStyled as _, input::input_style, styled::DISABLED_OPACITY,
 };
 
 use gpui_base::TimeField as BaseTimeField;
@@ -94,7 +94,7 @@ impl Styled for TimeField {
 impl RenderOnce for TimeField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let (bg, fg) = input_style(self.disabled, cx);
+        let (bg, fg) = input_style(cx);
         let segment_radius = cx.theme().radius / 2.;
 
         div()
@@ -109,7 +109,7 @@ impl RenderOnce for TimeField {
             .rounded(cx.theme().radius)
             .input_text_size(self.size)
             .input_h(self.size)
-            .when(self.disabled, |this| this.opacity(0.5))
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .when(focused && !self.disabled, |this| {
                 this.focus_ring_style(window, cx)
             })
@@ -148,7 +148,7 @@ mod tests {
 
     #[gpui::test]
     fn test_time_field_builder(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         let state = window.update(|window, cx| {
             cx.new(|cx| {
                 TimeFieldState::new(window, cx)
@@ -191,9 +191,10 @@ mod tests {
     #[gpui::test]
     fn pressing_outside_the_segments_focuses_the_first_segment(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| FieldHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| FieldHarness {
             state: cx.new(|cx| TimeFieldState::new(window, cx)),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let state = cx.update(|_, cx| view.read(cx).state.clone());
         let segment = |cx: &mut gpui::VisualTestContext, id: &'static str| {

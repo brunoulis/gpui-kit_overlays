@@ -1237,6 +1237,7 @@ impl EventEmitter<QuestionnaireEvent> for QuestionnaireState {}
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{
         AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
         div,
@@ -1325,11 +1326,11 @@ mod tests {
         Entity<QuestionnaireState>,
         Entity<InputState>,
         Entity<InputState>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(crate::init);
-        let (harness, cx) = cx.add_window_view(Harness::new);
-        let (state, first_input, second_input) = harness.read_with(cx, |harness, _| {
+        let (harness, mut cx) = cx.add_window_view(Harness::new);
+        let (state, first_input, second_input) = harness.read_with(&cx, |harness, _| {
             (
                 harness.state.clone(),
                 harness.first_input.clone(),
@@ -1380,7 +1381,8 @@ mod tests {
 
     #[gpui::test]
     fn validates_navigates_skips_and_emits_completion_before_submit(cx: &mut TestAppContext) {
-        let (harness, state, _, _, cx) = harness(cx);
+        let (harness, state, _, _, mut cx) = harness(cx);
+        let cx = &mut cx;
 
         assert_eq!(cx.read(|cx| state.read(cx).progress().current()), 1);
         assert_eq!(cx.read(|cx| state.read(cx).progress().total()), 2);
@@ -1442,7 +1444,8 @@ mod tests {
     fn keeps_input_draft_separate_and_synchronizes_silent_setters_and_reset(
         cx: &mut TestAppContext,
     ) {
-        let (harness, state, first_input, second_input, cx) = harness(cx);
+        let (harness, state, first_input, second_input, mut cx) = harness(cx);
+        let cx = &mut cx;
         let initial_events = cx.read(|cx| harness.read(cx).events.len());
 
         cx.update(|window, cx| {
@@ -1539,7 +1542,8 @@ mod tests {
 
     #[gpui::test]
     fn validates_all_items_and_returns_to_the_first_invalid_item(cx: &mut TestAppContext) {
-        let (_, state, _, _, cx) = harness(cx);
+        let (_, state, _, _, mut cx) = harness(cx);
+        let cx = &mut cx;
         state.update(cx, |state, cx| {
             state.activate_choice("first", "a", cx).unwrap()
         });
@@ -1582,7 +1586,8 @@ mod tests {
 
     #[gpui::test]
     fn preserves_schema_order_and_temporarily_excludes_disabled_answers(cx: &mut TestAppContext) {
-        let (_, state, _, _, cx) = harness(cx);
+        let (_, state, _, _, mut cx) = harness(cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
@@ -1658,7 +1663,8 @@ mod tests {
     fn shortcuts_disabled_current_fallback_and_recompletion_are_deterministic(
         cx: &mut TestAppContext,
     ) {
-        let (harness, state, first_input, _, cx) = harness(cx);
+        let (harness, state, first_input, _, mut cx) = harness(cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state
@@ -1801,10 +1807,10 @@ mod tests {
     ) -> (
         Entity<ChooseHarness>,
         Entity<QuestionnaireState>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(crate::init);
-        let (harness, cx) = cx.add_window_view(|window, cx| {
+        let (harness, mut cx) = cx.add_window_view(|window, cx| {
             let input = cx.new(|cx| InputState::new(window, cx));
             let items = vec![
                 QuestionnaireItemDefinition::new("first", "First")
@@ -1842,7 +1848,7 @@ mod tests {
                 _subscription: subscription,
             }
         });
-        let state = harness.read_with(cx, |harness, _| harness.state.clone());
+        let state = harness.read_with(&cx, |harness, _| harness.state.clone());
         (harness, state, cx)
     }
 
@@ -1881,7 +1887,8 @@ mod tests {
 
     #[gpui::test]
     fn choosing_a_single_answer_holds_it_then_confirms(cx: &mut TestAppContext) {
-        let (harness, state, cx) = choose_harness(cx);
+        let (harness, state, mut cx) = choose_harness(cx);
+        let cx = &mut cx;
 
         choose(cx, &state, "first", "a");
         cx.run_until_parked();
@@ -1921,7 +1928,8 @@ mod tests {
 
     #[gpui::test]
     fn arrows_multiple_choices_and_typing_never_confirm(cx: &mut TestAppContext) {
-        let (harness, state, cx) = choose_harness(cx);
+        let (harness, state, mut cx) = choose_harness(cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             state.update(cx, |state, cx| {
@@ -1970,7 +1978,8 @@ mod tests {
 
     #[gpui::test]
     fn a_rejected_choice_stays_on_its_item(cx: &mut TestAppContext) {
-        let (harness, state, cx) = choose_harness(cx);
+        let (harness, state, mut cx) = choose_harness(cx);
+        let cx = &mut cx;
 
         choose(cx, &state, "first", "rejected");
         wait_out_hold(cx);
@@ -1991,7 +2000,8 @@ mod tests {
 
     #[gpui::test]
     fn reduced_motion_confirms_without_the_hold(cx: &mut TestAppContext) {
-        let (_, state, cx) = choose_harness(cx);
+        let (_, state, mut cx) = choose_harness(cx);
+        let cx = &mut cx;
         cx.update(|_, cx| cx.set_reduce_motion(true));
 
         choose(cx, &state, "first", "a");

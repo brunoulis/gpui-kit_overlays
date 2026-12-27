@@ -250,6 +250,7 @@ pub(super) fn track_appear(
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use gpui::{
@@ -361,7 +362,7 @@ mod tests {
                 generation: 0,
             }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (window, samples)
     }
 
@@ -379,7 +380,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         window
             .update(cx, |view, _, _| view.samples.borrow().last().copied())
             .unwrap()
@@ -390,7 +391,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| window.simulate_next_frame(cx))
             .unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn open(
@@ -406,7 +407,7 @@ mod tests {
                 generation,
             }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (window, samples)
     }
 
@@ -414,7 +415,7 @@ mod tests {
         let frames = window
             .update(cx, |_, window, cx| window.simulate_next_frame(cx))
             .unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         frames
     }
 
@@ -434,7 +435,7 @@ mod tests {
         // Once whole, the plot stops asking for frames and stays whole.
         assert_eq!(next_frame(window, cx), 0);
         window.update(cx, |_, window, _| window.refresh()).unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(samples.borrow().last(), Some(&1.));
     }
 
@@ -469,7 +470,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(samples.borrow().last(), Some(&0.));
     }
 

@@ -1,5 +1,6 @@
 #![cfg(feature = "components")]
 
+use gpui::TestBackgroundExecutorExt;
 use std::{
     fs,
     ops::Deref as _,

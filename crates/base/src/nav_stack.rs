@@ -625,6 +625,7 @@ impl RenderOnce for NavPage {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, time::Duration};
 
     use gpui::{AppContext as _, Render, TestAppContext};
@@ -877,10 +878,11 @@ mod tests {
     fn the_outgoing_view_is_dropped_once_its_exit_has_run(cx: &mut TestAppContext) {
         let stack = cx.new(|_| NavStackState::new());
         let (root, second) = (page(cx), page(cx));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             move |_, _| Host { stack }
         });
+        let cx = &mut cx;
         stack.update(cx, |stack, cx| stack.push(root, NavMotion::Immediate, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         stack.update(cx, |stack, cx| stack.push(second, NavMotion::Animated, cx));
@@ -913,10 +915,11 @@ mod tests {
     fn pushing_a_view_over_itself_still_finishes_the_change(cx: &mut TestAppContext) {
         let stack = cx.new(|_| NavStackState::new());
         let root = page(cx);
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             move |_, _| Host { stack }
         });
+        let cx = &mut cx;
         stack.update(cx, |stack, cx| {
             stack.push(root.clone(), NavMotion::Immediate, cx)
         });
@@ -945,10 +948,11 @@ mod tests {
     fn replacing_a_view_with_itself_does_not_start_a_change(cx: &mut TestAppContext) {
         let stack = cx.new(|_| NavStackState::new());
         let root = page(cx);
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             move |_, _| Host { stack }
         });
+        let cx = &mut cx;
         stack.update(cx, |stack, cx| {
             stack.push(root.clone(), NavMotion::Immediate, cx)
         });
@@ -968,10 +972,11 @@ mod tests {
     fn a_page_covered_before_it_is_drawn_is_dropped_at_once(cx: &mut TestAppContext) {
         let stack = cx.new(|_| NavStackState::new());
         let (root, second) = (page(cx), page(cx));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             move |_, _| Host { stack }
         });
+        let cx = &mut cx;
         stack.update(cx, |stack, cx| {
             stack.push(root, NavMotion::Immediate, cx);
             stack.push(second, NavMotion::Animated, cx);
@@ -1014,10 +1019,11 @@ mod tests {
                 stack.push(view.clone(), NavMotion::Immediate, cx)
             });
         }
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             move |_, _| Host { stack }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let top = views.last().unwrap().clone();
@@ -1069,11 +1075,12 @@ mod tests {
         let stack = cx.new(|_| NavStackState::new());
         let (root, first, second) = (page(cx), page(cx), page(cx));
         let pages = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let stack = stack.clone();
             let pages = pages.clone();
             move |_, _| Recording { stack, pages }
         });
+        let cx = &mut cx;
 
         stack.update(cx, |stack, cx| stack.push(root, NavMotion::Immediate, cx));
         draw(cx, &pages);

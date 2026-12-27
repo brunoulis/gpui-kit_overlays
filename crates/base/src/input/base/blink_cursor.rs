@@ -200,6 +200,7 @@ impl BlinkCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{AppContext as _, Entity, TestAppContext};
     use std::{cell::Cell, rc::Rc};
 

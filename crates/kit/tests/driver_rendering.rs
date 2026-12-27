@@ -12,8 +12,8 @@ fn main() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod rendering {
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Context, HeadlessAppContext, Render, Rgba,
-        Window, WindowBounds, WindowOptions,
+        AnyWindowHandle, AppContext as _, Bounds, Context, Render, Rgba, TestAppContext, Window,
+        WindowBounds, WindowOptions,
         assets::Assets,
         component::{ActiveTheme, Theme, ThemeMode},
         div,
@@ -28,6 +28,13 @@ mod rendering {
         sync::{Arc, Mutex},
         time::Duration,
     };
+
+    fn read_back(cx: &mut TestAppContext, handle: AnyWindowHandle) -> image::RgbaImage {
+        let image = cx.capture_screenshot(handle).unwrap();
+        let size = image.size();
+        image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())
+            .unwrap()
+    }
 
     const MARKER: u32 = 0xd02020;
 
@@ -70,18 +77,18 @@ mod rendering {
 
     use gpui_kit::test::TestSupportExt as _;
 
-    fn context() -> HeadlessAppContext {
-        let mut cx = HeadlessAppContext::with_platform(
-            gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
+    fn context() -> TestAppContext {
+        let mut cx = TestAppContext::builder()
+            .with_text_system(gpui_kit::platform::current_platform(true).text_system())
+            .with_assets(Arc::new(Assets))
+            .with_renderer_factory(gpui_kit::platform::current_headless_renderer)
+            .build();
         cx.update(gpui_kit::init);
         cx.update(|cx| Theme::change(ThemeMode::Light, None, cx));
         cx
     }
 
-    fn open(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Session) {
+    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Session) {
         let opening = cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
@@ -107,7 +114,7 @@ mod rendering {
         (handle, session)
     }
 
-    fn run_line(session: &mut Session, cx: &mut HeadlessAppContext, line: &str) -> Value {
+    fn run_line(session: &mut Session, cx: &mut TestAppContext, line: &str) -> Value {
         let reply = cx
             .update(|cx| session.execute(line, cx))
             .expect("a command line");
@@ -122,11 +129,7 @@ mod rendering {
             .join(name)
     }
 
-    fn screenshot(
-        session: &mut Session,
-        cx: &mut HeadlessAppContext,
-        name: &str,
-    ) -> (RgbaImage, f32) {
+    fn screenshot(session: &mut Session, cx: &mut TestAppContext, name: &str) -> (RgbaImage, f32) {
         let path = scratch(name);
         let reply = run_line(session, cx, &format!("screenshot '{}'", path.display()));
         let image = image::open(&path).unwrap().to_rgba8();
@@ -243,7 +246,7 @@ mod rendering {
     fn recording_fills_stalls_with_the_last_frame() {
         let mut cx = context();
         let (handle, mut session) = open(&mut cx);
-        let capture = |cx: &mut HeadlessAppContext| cx.capture_screenshot(handle).unwrap();
+        let capture = |cx: &mut TestAppContext| read_back(cx, handle);
         let first = capture(&mut cx);
         let scale = first.width() as f32 / 320.;
         let written = Arc::new(Mutex::new(Written::default()));

@@ -512,6 +512,7 @@ fn arrow_join_bounds(
 mod tests {
     use super::*;
     use crate::{button::Button, h_flex, theme::Theme};
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{Bounds, Context, MouseButton, Point, Render, div, point, px, size};
     use gpui_base::Popup as BasePopup;
     use std::{cell::RefCell, rc::Rc};
@@ -611,12 +612,13 @@ mod tests {
     #[gpui::test]
     fn anchor_and_offset_position_the_surface_on_each_trigger_edge(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, window) = cx.add_window_view(|_, _| AnchorHarness {
+        let (view, mut window) = cx.add_window_view(|_, _| AnchorHarness {
             anchor: Anchor::TopLeft,
             offset: None,
             origin: point(px(200.), px(200.)),
             arrow: false,
         });
+        let window = &mut window;
         window.update(|window, cx| crate::test_redraw(window, cx));
         window.update(|window, cx| crate::test_redraw(window, cx));
         // Legacy TopLeft means below the trigger, including the default 0.25rem gap.
@@ -702,7 +704,8 @@ mod tests {
     #[gpui::test]
     fn trigger_style_is_applied_to_the_trigger_container(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, window) = cx.add_window_view(|_, _| TriggerStyleHarness { styled: false });
+        let (view, mut window) = cx.add_window_view(|_, _| TriggerStyleHarness { styled: false });
+        let window = &mut window;
         window.update(|window, cx| crate::test_redraw(window, cx));
         window.update(|window, cx| crate::test_redraw(window, cx));
         // Unstyled: the container wraps the 40px trigger, so the content's right
@@ -731,12 +734,13 @@ mod tests {
     #[gpui::test]
     fn arrow_reserves_space_without_changing_anchor_alignment(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, window) = cx.add_window_view(|_, _| AnchorHarness {
+        let (view, mut window) = cx.add_window_view(|_, _| AnchorHarness {
             anchor: Anchor::TopLeft,
             offset: Some(px(12.)),
             origin: point(px(200.), px(8.)),
             arrow: true,
         });
+        let window = &mut window;
         window.update(|window, cx| crate::test_redraw(window, cx));
         window.update(|window, cx| crate::test_redraw(window, cx));
         // Bottom edge 48 + tip gap 12 + arrow depth 6.
@@ -761,12 +765,13 @@ mod tests {
     #[gpui::test]
     fn anchor_does_not_flip_when_offset_or_arrow_is_enabled(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (_, window) = cx.add_window_view(|_, _| AnchorHarness {
+        let (_, mut window) = cx.add_window_view(|_, _| AnchorHarness {
             anchor: Anchor::BottomCenter,
             offset: Some(px(12.)),
             origin: point(px(200.), px(8.)),
             arrow: true,
         });
+        let window = &mut window;
         window.update(|window, cx| crate::test_redraw(window, cx));
         window.update(|window, cx| crate::test_redraw(window, cx));
         // Clamp to the window margin instead of flipping below the trigger.
@@ -913,10 +918,11 @@ mod tests {
         });
 
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| PopoverHarness { changes }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         cx.simulate_click(point(px(20.), px(20.)), Default::default());
@@ -953,7 +959,8 @@ mod tests {
             cx.set_global(Theme::default());
             init(cx);
         });
-        let (_, cx) = cx.add_window_view(|_, _| DefaultOpenHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| DefaultOpenHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| crate::test_redraw(window, cx));
         cx.update(|window, cx| crate::test_redraw(window, cx));
         assert!(cx.debug_bounds("default-open-content").is_some());
@@ -999,7 +1006,8 @@ mod tests {
             cx.set_global(Theme::default());
             init(cx);
         });
-        let (_, cx) = cx.add_window_view(|_, _| DefaultOpenNestedPopoverHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| DefaultOpenNestedPopoverHarness);
+        let cx = &mut cx;
         // One draw to capture the triggers, one to show the default-open content.
         cx.update(|window, cx| crate::test_redraw(window, cx));
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -1053,7 +1061,8 @@ mod tests {
     fn the_enter_motion_starts_over_every_time_the_dropdown_opens(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
         let executor = cx.executor();
-        let (view, window) = cx.add_window_view(|_, _| Harness { open: true });
+        let (view, mut window) = cx.add_window_view(|_, _| Harness { open: true });
+        let window = &mut window;
 
         window.update(|window, cx| crate::test_redraw(window, cx));
         let opening = window.debug_bounds("surface").unwrap().origin;

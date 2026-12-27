@@ -139,6 +139,7 @@ impl RenderOnce for MenuItemElement {
                 this.aria_position_in_set(position).aria_size_of_set(size)
             })
             .aria_selected(self.selected)
+            .when(self.selected, |this| this.aria_active_descendant())
             .when_some(self.checked, |this, checked| {
                 this.aria_toggled(if checked {
                     Toggled::True
@@ -232,10 +233,11 @@ mod tests {
     fn a_disabled_item_marks_its_node_disabled(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let nodes = std::rc::Rc::default();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let nodes = std::rc::Rc::clone(&nodes);
             move |_, _| Probe { nodes }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let nodes = nodes.borrow();

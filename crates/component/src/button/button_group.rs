@@ -309,14 +309,14 @@ mod tests {
         multiple: bool,
         install_group_callback: bool,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         Rc<Cell<usize>>,
         Rc<std::cell::RefCell<Vec<Vec<usize>>>>,
     ) {
         cx.update(crate::init);
         let child_clicks = Rc::new(Cell::new(0));
         let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let child_clicks = child_clicks.clone();
             let group_changes = changes.clone();
             move |_, _| GroupHarness {
@@ -347,7 +347,8 @@ mod tests {
 
     #[gpui::test]
     fn legacy_group_callback_overrides_the_child_callback(cx: &mut TestAppContext) {
-        let (cx, child_clicks, changes) = group_harness(cx, false, true);
+        let (mut cx, child_clicks, changes) = group_harness(cx, false, true);
+        let cx = &mut cx;
         click_first(cx);
         assert_eq!(child_clicks.get(), 0);
         assert_eq!(changes.borrow().as_slice(), &[vec![0]]);
@@ -355,7 +356,8 @@ mod tests {
 
     #[gpui::test]
     fn legacy_child_callback_survives_without_a_group_callback(cx: &mut TestAppContext) {
-        let (cx, child_clicks, changes) = group_harness(cx, false, false);
+        let (mut cx, child_clicks, changes) = group_harness(cx, false, false);
+        let cx = &mut cx;
         click_first(cx);
         assert_eq!(child_clicks.get(), 1);
         assert!(changes.borrow().is_empty());
@@ -363,11 +365,13 @@ mod tests {
 
     #[gpui::test]
     fn legacy_single_and_multiple_results_use_the_rendered_selection(cx: &mut TestAppContext) {
-        let (cx, _, single) = group_harness(cx, false, true);
+        let (mut cx, _, single) = group_harness(cx, false, true);
+        let cx = &mut cx;
         click_first(cx);
         assert_eq!(single.borrow().as_slice(), &[vec![0]]);
 
-        let (cx, _, multiple) = group_harness(cx, true, true);
+        let (mut cx, _, multiple) = group_harness(cx, true, true);
+        let cx = &mut cx;
         click_first(cx);
         assert_eq!(multiple.borrow().as_slice(), &[vec![1, 0]]);
     }
@@ -376,14 +380,16 @@ mod tests {
     fn keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
         // Enter on a focused child reports the same single selection a
         // pointer click does.
-        let (cx, _, changes) = group_harness(cx, false, true);
+        let (mut cx, _, changes) = group_harness(cx, false, true);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(changes.borrow().as_slice(), &[vec![0]]);
 
         // Space toggles the focused child in a multiple group, on top of the
         // rendered selection.
-        let (cx, _, changes) = group_harness(cx, true, true);
+        let (mut cx, _, changes) = group_harness(cx, true, true);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "space");
         assert_eq!(changes.borrow().as_slice(), &[vec![1, 0]]);
@@ -435,10 +441,11 @@ mod tests {
 
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, _| DisabledOrderHarness(clicks)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         for y in [60., 180., 300., 420.] {
             cx.simulate_click(point(px(10.), px(y)), Modifiers::default());

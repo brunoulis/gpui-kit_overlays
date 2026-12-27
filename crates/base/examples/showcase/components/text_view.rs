@@ -81,6 +81,7 @@ impl BaseShowcase {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::time::Duration;
 
     use gpui::{
@@ -108,9 +109,9 @@ mod tests {
     #[gpui::test]
     fn text_view_showcase_renders_with_base_defaults(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(|window, cx| BaseShowcase::new("text-view", window, cx));
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
 
         cx.run_until_parked();
         let example = cx
@@ -130,8 +131,9 @@ mod tests {
     #[gpui::test]
     fn text_view_showcase_drag_selection_settles(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (_, cx) = cx.add_window_view(|window, cx| BaseShowcase::new("text-view", window, cx));
-        let cx: &mut VisualTestContext = cx;
+        let (_, mut cx) =
+            cx.add_window_view(|window, cx| BaseShowcase::new("text-view", window, cx));
+        let cx = &mut cx;
 
         cx.run_until_parked();
         let bounds = cx
@@ -150,9 +152,9 @@ mod tests {
     #[gpui::test]
     fn text_view_showcase_scrolls_the_document_inside_a_fixed_viewport(cx: &mut TestAppContext) {
         cx.update(gpui_base::init);
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(|window, cx| BaseShowcase::new("text-view", window, cx));
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
 
         cx.run_until_parked();
         let viewport = cx
@@ -194,9 +196,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_base::init);
-        let (view, cx) =
+        let (view, mut cx) =
             cx.add_window_view(|window, cx| BaseShowcase::new("text-view", window, cx));
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
 
         cx.run_until_parked();
         let markdown = cx

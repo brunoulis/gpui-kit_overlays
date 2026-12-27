@@ -260,9 +260,10 @@ export default class Code extends View {{
     let runtime = runtime();
     let loaded = runtime.load_application(&app.0, "main.js").unwrap();
     // The window's own root, so its frames keep the focus and key dispatch path.
-    let (_root, context) = cx.add_window_view(move |window, cx| {
+    let (_root, mut context) = cx.add_window_view(move |window, cx| {
         ScriptRoot(runtime.mount_application(&loaded, window, cx).unwrap())
     });
+    let context = &mut context;
     context.update(|window, cx| window.draw(cx).clear(cx));
     let editor = PROBED_EDITOR
         .with(|probed| probed.borrow().clone())
@@ -381,18 +382,21 @@ export default class MediaImage extends View { render() { return new Image("asse
     let runtime =
         gpui_shell::ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
     let loaded = runtime.load_application(&app_dir.0, "main.js").unwrap();
-    let mut app = gpui::TestApp::with_text_system_and_assets(
-        Arc::new(gpui::NoopTextSystem::new()),
-        Arc::new(assets),
-    );
+    let mut app = gpui::TestAppContext::builder()
+        .with_assets(Arc::new(assets))
+        .build();
     app.update(|cx| {
         gpui_shell::components::init(cx);
     });
-    let mut window = app.open_window(move |window, cx| {
+    let window = app.add_window(move |window, cx| {
         ScriptRoot(runtime.mount_application(&loaded, window, cx).unwrap())
     });
-    window.draw();
-    window.draw();
+    for _ in 0..2 {
+        window
+            .update(&mut app, |_, window, _| window.refresh())
+            .unwrap();
+        app.run_until_parked_with_frame();
+    }
     let paths = loaded_paths.lock().unwrap();
     assert!(
         paths.iter().any(|path| path == "assets/pixel.svg"),

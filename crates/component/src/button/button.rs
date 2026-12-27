@@ -8,7 +8,7 @@ use crate::{
     h_flex,
     select::Caret,
     spinner::Spinner,
-    styled::{FocusLine, focus_style, is_focus_visible},
+    styled::{DISABLED_OPACITY, FocusLine, disabled_on_fill, focus_style, is_focus_visible},
     tooltip::{ManagedTooltipExt as _, Tooltip},
 };
 use gpui::{
@@ -691,11 +691,26 @@ impl RenderOnce for Button {
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
         let selected_style = style.selected(self.outline, cx);
-        let disabled_style = style.disabled(self.outline, cx);
+        let mut disabled_style = style.disabled(self.outline, selected, cx);
+        if instance_style.background.is_some() {
+            // The caller's fill stays as it is, so the text has to show the state.
+            let enabled = if selected {
+                &selected_style
+            } else {
+                &normal_style
+            };
+            disabled_style.fg = enabled.fg.opacity(DISABLED_OPACITY);
+        }
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
         });
+        let caret_color = if disabled {
+            disabled_style.fg
+        } else {
+            normal_style.fg
+        }
+        .opacity(0.75);
         let has_content = self.icon.is_some() || self.label.is_some() || !children.is_empty();
         // Only borderless variants use this; the others tint their border.
         let focus_line = if style.no_padding() {
@@ -884,7 +899,7 @@ impl RenderOnce for Button {
             .children(children)
             .when(self.dropdown_caret, |this| {
                 this.when(has_content, |this| this.justify_between())
-                    .child(Caret::new(self.size).text_color(normal_style.fg.opacity(0.75)))
+                    .child(Caret::new(self.size).text_color(caret_color))
             });
         root.role(self.role.resolve(|| {
             if self.variant.is_link() {
@@ -911,6 +926,7 @@ impl RenderOnce for Button {
                         .bg(disabled_style.bg)
                         .text_color(disabled_style.fg)
                         .border_color(disabled_style.border)
+                        .when(disabled_style.underline, |style| style.text_decoration_1())
                         .shadow_none()
                         .refine_style(&instance_style)
                 })
@@ -1442,52 +1458,29 @@ impl ButtonVariant {
         }
     }
 
-    fn disabled(&self, outline: bool, cx: &mut App) -> ButtonVariantStyle {
-        let bg = match self {
-            Self::Default | Self::Link | Self::Ghost | Self::Text => cx.theme().transparent.into(),
-            Self::Primary => cx.theme().tokens.button_primary.background.opacity(0.15),
-            Self::Danger => cx.theme().tokens.button_danger.background.opacity(0.15),
-            Self::Warning => cx.theme().tokens.button_warning.background.opacity(0.15),
-            Self::Success => cx.theme().tokens.button_success.background.opacity(0.15),
-            Self::Info => cx.theme().tokens.button_info.background.opacity(0.15),
-            Self::Secondary => cx.theme().tokens.button_secondary.background.opacity(1.5),
-            Self::Custom(style) => style.color.opacity(0.15).into(),
-        };
-        let fg = cx.theme().muted_foreground.opacity(0.5);
-        let (bg, border) = if outline {
-            (
-                self.outline_background(ButtonStyleState::Normal, cx)
-                    .opacity(0.5),
-                self.border_color(true, cx).opacity(0.5),
-            )
-        } else if let Self::Default = self {
-            (
-                cx.theme().input_background().opacity(0.5).into(),
-                cx.theme().input.opacity(0.5),
-            )
+    fn disabled(&self, outline: bool, selected: bool, cx: &mut App) -> ButtonVariantStyle {
+        let style = if selected {
+            self.selected(outline, cx)
         } else {
-            let border = match self {
-                Self::Primary => cx.theme().button_primary.opacity(0.15),
-                Self::Secondary => cx.theme().button_secondary.opacity(1.5),
-                Self::Danger => cx.theme().button_danger.opacity(0.15),
-                Self::Warning => cx.theme().button_warning.opacity(0.15),
-                Self::Success => cx.theme().button_success.opacity(0.15),
-                Self::Info => cx.theme().button_info.opacity(0.15),
-                Self::Custom(style) => style.color.opacity(0.15),
-                Self::Default | Self::Link | Self::Ghost | Self::Text => cx.theme().transparent,
-            };
-            (bg, border)
+            self.normal(outline, cx)
         };
-
-        let underline = self.underline(cx);
-        let shadow = false;
+        // Only these variants have a border that differs from their fill.
+        let border = if outline || self.is_default() {
+            style.border.opacity(DISABLED_OPACITY)
+        } else {
+            cx.theme().transparent
+        };
 
         ButtonVariantStyle {
-            bg,
+            fg: if style.bg.is_transparent() {
+                style.fg.opacity(DISABLED_OPACITY)
+            } else {
+                disabled_on_fill(style.fg, cx)
+            },
+            bg: style.bg.opacity(DISABLED_OPACITY),
             border,
-            fg,
-            underline,
-            shadow,
+            shadow: false,
+            ..style
         }
     }
 }
@@ -1555,7 +1548,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| NamingHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| NamingHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, _| {
             let find = |id: &str| {
@@ -1606,11 +1600,12 @@ mod tests {
         cx.update(crate::init);
         let button_clicks = Rc::new(Cell::new(0));
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let button_clicks = button_clicks.clone();
             let parent_clicks = parent_clicks.clone();
             move |_, _| Harness(button_clicks, parent_clicks)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.update(|window, cx| window.focus_next(cx));
@@ -1651,11 +1646,12 @@ mod tests {
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
         let keyboard_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             let keyboard_clicks = keyboard_clicks.clone();
             move |_, _| Harness(clicks, keyboard_clicks)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.update(|window, cx| window.focus_next(cx));
@@ -1713,13 +1709,14 @@ mod tests {
 
         cx.update(crate::init);
         let parent_presses = Rc::new(Cell::new(0));
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let parent_presses = parent_presses.clone();
             move |_, cx| Harness {
                 focus_handle: cx.focus_handle(),
                 parent_presses,
             }
         });
+        let cx = &mut cx;
         let focus_handle = cx.update(|_, cx| view.read(cx).focus_handle.clone());
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -1778,13 +1775,14 @@ mod tests {
 
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, cx| Harness {
                 focus_handle: cx.focus_handle(),
                 clicks,
             }
         });
+        let cx = &mut cx;
         let focus_handle = cx.update(|_, cx| view.read(cx).focus_handle.clone());
         cx.update(|window, cx| {
             focus_handle.focus(window, cx);
@@ -1836,11 +1834,12 @@ mod tests {
         cx.update(crate::init);
         let button_clicks = Rc::new(Cell::new(0));
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let button_clicks = button_clicks.clone();
             let parent_clicks = parent_clicks.clone();
             move |_, _| Harness(button_clicks, parent_clicks)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.update(|window, cx| window.focus_next(cx));
@@ -1879,10 +1878,11 @@ mod tests {
 
         cx.update(crate::init);
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let parent_clicks = parent_clicks.clone();
             move |_, _| Harness(parent_clicks)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.update(|window, cx| window.focus_next(cx));
@@ -1918,13 +1918,14 @@ mod tests {
 
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, _| Harness {
                 clicks,
                 loading: false,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Default::default());
         assert_eq!(clicks.get(), 1);
@@ -1974,13 +1975,14 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|_, _| Harness {
+        let (view, mut cx) = cx.add_window_view(|_, _| Harness {
             selected,
             open,
             disabled: false,
             loading: false,
             custom_style: true,
         });
+        let cx = &mut cx;
         let width = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
@@ -2202,7 +2204,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| LinkButtonHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| LinkButtonHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let bounds = cx
@@ -2244,7 +2247,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| CompleteButtonHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| CompleteButtonHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let bounds = cx
@@ -2257,7 +2261,7 @@ mod tests {
     #[gpui::test]
     fn test_outline_selected_uses_outline_active_style(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let variant = ButtonVariant::Danger;
             let active_style = variant.active(true, cx);
@@ -2273,7 +2277,7 @@ mod tests {
     #[gpui::test]
     fn test_primary_button_uses_gradient_background_tokens(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let config = serde_json::from_value::<crate::ThemeConfig>(serde_json::json!({
                 "name": "Gradient",
@@ -2305,7 +2309,7 @@ mod tests {
     #[gpui::test]
     fn test_outline_primary_keeps_original_depth(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let config = serde_json::from_value::<crate::ThemeConfig>(serde_json::json!({
                 "name": "Outline Depth",
@@ -2337,7 +2341,7 @@ mod tests {
     #[gpui::test]
     fn test_outline_buttons_use_semantic_gradient_tokens(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let config = serde_json::from_value::<crate::ThemeConfig>(serde_json::json!({
                 "name": "Outline Gradient",
@@ -2394,7 +2398,7 @@ mod tests {
     #[gpui::test]
     fn test_disabled_outline_buttons_keep_semantic_backgrounds(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let config = serde_json::from_value::<crate::ThemeConfig>(serde_json::json!({
                 "name": "Disabled Outline Gradient",
@@ -2410,7 +2414,7 @@ mod tests {
             crate::Theme::global_mut(cx).apply_config(&std::rc::Rc::new(config));
 
             assert_eq!(
-                ButtonVariant::Primary.disabled(true, cx).bg,
+                ButtonVariant::Primary.disabled(true, false, cx).bg,
                 cx.theme()
                     .tokens
                     .primary
@@ -2419,7 +2423,7 @@ mod tests {
                     .opacity(0.5)
             );
             assert_eq!(
-                ButtonVariant::Danger.disabled(true, cx).bg,
+                ButtonVariant::Danger.disabled(true, false, cx).bg,
                 cx.theme()
                     .tokens
                     .danger
@@ -2428,12 +2432,37 @@ mod tests {
                     .opacity(0.5)
             );
             assert_ne!(
-                ButtonVariant::Danger.disabled(true, cx).bg,
+                ButtonVariant::Danger.disabled(true, false, cx).bg,
                 cx.theme().input_background().opacity(0.5).into()
             );
             assert_ne!(
-                ButtonVariant::Danger.disabled(true, cx).bg,
+                ButtonVariant::Danger.disabled(true, false, cx).bg,
                 cx.theme().tokens.button_danger.background.opacity(0.15)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_disabled_button_fades_its_enabled_look(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let window = &mut cx.add_empty_window();
+        window.update(|_, cx| {
+            for selected in [false, true] {
+                let enabled = if selected {
+                    ButtonVariant::Primary.selected(false, cx)
+                } else {
+                    ButtonVariant::Primary.normal(false, cx)
+                };
+                let disabled = ButtonVariant::Primary.disabled(false, selected, cx);
+                assert_eq!(disabled.bg, enabled.bg.opacity(0.5));
+                assert_eq!(disabled.fg.a, 1., "the fill shows through the text");
+                assert!(disabled.border.is_transparent());
+            }
+
+            let ghost = ButtonVariant::Ghost.normal(false, cx).fg;
+            assert_eq!(
+                ButtonVariant::Ghost.disabled(false, false, cx).fg,
+                ghost.opacity(0.5)
             );
         });
     }
@@ -2441,7 +2470,7 @@ mod tests {
     #[gpui::test]
     fn test_custom_variant_hover_foreground_override_and_fallback(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|_, cx| {
             let fg = gpui::blue();
             let hover_fg = gpui::red();

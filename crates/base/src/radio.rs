@@ -358,10 +358,10 @@ mod tests {
         cx: &mut TestAppContext,
         checked: bool,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    ) -> (VisualTestContext, Rc<Cell<usize>>, Rc<Cell<usize>>) {
         let changes = Rc::new(Cell::new(0));
         let keyboard_changes = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             let keyboard_changes = keyboard_changes.clone();
             move |_, _| RadioHarness {
@@ -377,7 +377,8 @@ mod tests {
 
     #[gpui::test]
     fn pointer_and_keyboard_activation_fire_once(cx: &mut TestAppContext) {
-        let (cx, changes, keyboard_changes) = harness(cx, false, false);
+        let (mut cx, changes, keyboard_changes) = harness(cx, false, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(changes.get(), 1);
 
@@ -399,7 +400,8 @@ mod tests {
     #[gpui::test]
     fn checked_and_disabled_radios_are_inert(cx: &mut TestAppContext) {
         for (checked, disabled) in [(true, false), (false, true)] {
-            let (cx, changes, _) = harness(cx, checked, disabled);
+            let (mut cx, changes, _) = harness(cx, checked, disabled);
+            let cx = &mut cx;
             cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
             cx.simulate_keystrokes("enter space");
             assert_eq!(changes.get(), 0);
@@ -435,6 +437,7 @@ mod tests {
                             .checked(true)
                             .set_position(1, 3)
                             .accessibility_label("Choice")
+                            .accessibility_id("mode.choice")
                             .render(window, cx)
                             .into_element()
                             .write_a11y_info(&mut node);
@@ -446,11 +449,13 @@ mod tests {
         }
         let captured: Captured = Arc::new(Mutex::new(None));
         let result = captured.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let (_, mut cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let node = result.lock().unwrap().take().unwrap();
         assert_eq!(node.role(), Role::RadioButton);
         assert_eq!(node.label(), Some("Choice"));
+        assert_eq!(node.author_id(), Some("mode.choice"));
         assert_eq!(node.position_in_set(), Some(0));
         assert_eq!(node.toggled(), Some(Toggled::True));
         assert!(!node.supports_action(accesskit::Action::Click));

@@ -321,7 +321,10 @@ async fn sheet_and_notifications_stay_in_the_fully_visible_area(cx: &mut TestApp
     });
     // As on a phone: a status bar above, the on-screen keyboard below.
     let visible = Bounds::new(point(px(0.), px(40.)), size(px(400.), px(500.)));
-    cx.simulate_window_visual_viewport_change(handle.into(), visible);
+    cx.platform()
+        .window(handle.into())
+        .expect("open window")
+        .simulate_visual_viewport_change(visible);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.fully_visible_bounds(), visible);
@@ -373,7 +376,7 @@ async fn notification_auto_dismisses_after_its_timer(cx: &mut TestAppContext) {
     // The default timeout is five seconds; the notification must remain
     // mounted before that deadline, not merely disappear eventually.
     for _ in 0..40 {
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {

@@ -557,7 +557,7 @@ mod tests {
         checked: bool,
         disabled: bool,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         Rc<Cell<usize>>,
         Rc<Cell<usize>>,
         Rc<Cell<bool>>,
@@ -567,7 +567,7 @@ mod tests {
         let keyboard_events = Rc::new(Cell::new(0));
         let last_value = Rc::new(Cell::new(checked));
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let toggles = toggles.clone();
             let keyboard_events = keyboard_events.clone();
             let last_value = last_value.clone();
@@ -598,7 +598,8 @@ mod tests {
 
     #[gpui::test]
     fn pointer_reports_the_next_value_once(cx: &mut TestAppContext) {
-        let (cx, toggles, keyboard_events, last_value, _) = harness(cx, false, false);
+        let (mut cx, toggles, keyboard_events, last_value, _) = harness(cx, false, false);
+        let cx = &mut cx;
 
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
@@ -609,7 +610,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_and_space_report_one_native_keyboard_activation_each(cx: &mut TestAppContext) {
-        let (cx, toggles, keyboard_events, last_value, _) = harness(cx, false, false);
+        let (mut cx, toggles, keyboard_events, last_value, _) = harness(cx, false, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         toggles.set(0);
         cx.update(|window, cx| {
@@ -627,7 +629,8 @@ mod tests {
 
     #[gpui::test]
     fn disabled_switch_is_inert_and_blocks_parent_activation(cx: &mut TestAppContext) {
-        let (cx, toggles, _, _, parent_clicks) = harness(cx, false, true);
+        let (mut cx, toggles, _, _, parent_clicks) = harness(cx, false, true);
+        let cx = &mut cx;
 
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         activate_key(cx, "enter");
@@ -711,6 +714,7 @@ mod tests {
                             Switch::new("enabled")
                                 .checked(true)
                                 .accessibility_label("Airplane mode")
+                                .accessibility_id("settings.airplane")
                                 .on_change(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -729,12 +733,14 @@ mod tests {
 
         let captured: Captured = Arc::new(Mutex::new(None));
         let result = captured.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| A11yProbe { captured });
+        let (_, mut cx) = cx.add_window_view(move |_, _| A11yProbe { captured });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let (enabled, disabled) = result.lock().unwrap().take().unwrap();
 
         assert_eq!(enabled.role(), Role::Switch);
         assert_eq!(enabled.label(), Some("Airplane mode"));
+        assert_eq!(enabled.author_id(), Some("settings.airplane"));
         assert_eq!(enabled.toggled(), Some(Toggled::True));
         assert!(enabled.supports_action(accesskit::Action::Click));
 

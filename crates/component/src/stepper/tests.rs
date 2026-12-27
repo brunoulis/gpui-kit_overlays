@@ -21,13 +21,10 @@ impl Render for Harness {
     }
 }
 
-fn harness(
-    cx: &mut gpui::TestAppContext,
-    disabled: bool,
-) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+fn harness(cx: &mut gpui::TestAppContext, disabled: bool) -> (Rc<Cell<usize>>, VisualTestContext) {
     cx.update(|cx| crate::init(cx));
     let clicks = Rc::new(Cell::new(0));
-    let (_, cx) = cx.add_window_view({
+    let (_, mut cx) = cx.add_window_view({
         let clicks = clicks.clone();
         move |_, _| Harness { clicks, disabled }
     });
@@ -51,7 +48,8 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 /// activates it exactly once each, like a click.
 #[gpui::test]
 fn a_stepper_trigger_is_a_keyboard_focus_stop(cx: &mut gpui::TestAppContext) {
-    let (clicks, cx) = harness(cx, false);
+    let (clicks, mut cx) = harness(cx, false);
+    let cx = &mut cx;
 
     cx.update(|window, cx| window.focus_next(cx));
     cx.update(|window, cx| {
@@ -69,7 +67,8 @@ fn a_stepper_trigger_is_a_keyboard_focus_stop(cx: &mut gpui::TestAppContext) {
 /// A disabled stepper's triggers are skipped by Tab and stay inert.
 #[gpui::test]
 fn a_disabled_stepper_trigger_is_not_a_keyboard_focus_stop(cx: &mut gpui::TestAppContext) {
-    let (clicks, cx) = harness(cx, true);
+    let (clicks, mut cx) = harness(cx, true);
+    let cx = &mut cx;
 
     cx.update(|window, cx| window.focus_next(cx));
     cx.update(|window, cx| assert!(window.focused(cx).is_none()));
@@ -82,7 +81,8 @@ fn a_disabled_stepper_trigger_is_not_a_keyboard_focus_stop(cx: &mut gpui::TestAp
 /// Keyboard focus is visible, while focus from a pointer draws no ring.
 #[gpui::test]
 fn a_keyboard_focused_stepper_trigger_shows_a_focus_ring(cx: &mut gpui::TestAppContext) {
-    let (_, cx) = harness(cx, false);
+    let (_, mut cx) = harness(cx, false);
+    let cx = &mut cx;
 
     cx.update(|window, cx| window.focus_next(cx));
     cx.update(|window, cx| window.draw(cx).clear(cx));

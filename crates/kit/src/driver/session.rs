@@ -2,6 +2,7 @@
 use super::{
     command::{Appearance, Command, ScrollUnit, Selector, Target, VideoFormat, parse_line},
     pointer::{ClickCounter, drag_path, modifier_change},
+    record::to_rgba,
     reply::{Reply, element_json, error_line, role_name},
 };
 use crate::{
@@ -526,9 +527,11 @@ impl Session {
             }
             Command::Screenshot(path) => {
                 window.render_frame(cx);
-                let image = window
-                    .render_to_image()
-                    .map_err(|error| format!("screenshot failed: {error:#}"))?;
+                let image = to_rgba(
+                    window
+                        .render_to_image()
+                        .map_err(|error| format!("screenshot failed: {error:#}"))?,
+                );
                 create_parent(&path)?;
                 image
                     .save(&path)
@@ -565,7 +568,7 @@ fn closed_error() -> String {
 
 /// Delivers next-frame callbacks and completes a frame, as a platform frame would.
 pub(crate) fn pump_window(window: &mut Window, cx: &mut App) {
-    window.simulate_next_frame(cx);
+    window.run_next_frame_callbacks(cx);
     window.render_frame(cx);
 }
 

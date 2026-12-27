@@ -468,9 +468,10 @@ mod tests {
             recovered: recovered.clone(),
         });
 
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("seam", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let panel = PanelHandle::new(Probe::new("Probe Tab", cx));
@@ -508,9 +509,10 @@ mod tests {
             recovered: recovered.clone(),
         });
 
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("seam", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             gpui_base::dock::register_panel(cx, "Probe", |_, _, cx| {
@@ -549,9 +551,10 @@ mod tests {
             recovered: recovered.clone(),
         });
 
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("seam", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = DockLayout::tabs().panel(Probe::new("Probe Tab", cx));

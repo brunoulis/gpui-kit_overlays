@@ -128,6 +128,13 @@ impl Recording {
     }
 }
 
+/// Image encoders take RGBA, and GPUI reads the screen back as BGRA.
+pub fn to_rgba(image: gpui::BgraImage) -> RgbaImage {
+    let size = image.size();
+    RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())
+        .expect("BgraImage has exactly four bytes per pixel")
+}
+
 fn fit(frame: &RgbaImage, width: u32, height: u32) -> Vec<u8> {
     if frame.dimensions() == (width, height) {
         return frame.as_raw().clone();

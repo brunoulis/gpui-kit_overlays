@@ -164,12 +164,8 @@ pub(crate) fn build_group<'a>(
     log: &Log,
     names: &[&'static str],
     cx: &'a mut TestAppContext,
-) -> (
-    Entity<TabGroup>,
-    Vec<Entity<TestPanel>>,
-    &'a mut VisualTestContext,
-) {
-    let (group, cx) =
+) -> (Entity<TabGroup>, Vec<Entity<TestPanel>>, VisualTestContext) {
+    let (group, mut cx) =
         cx.add_window_view(|window, cx| TabGroup::new(NodeId::from_u64(1), window, cx));
 
     let names = names.to_vec();

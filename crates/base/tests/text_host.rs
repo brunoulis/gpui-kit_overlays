@@ -70,7 +70,8 @@ fn external_host_uses_local_rendering_services(cx: &mut TestAppContext) {
         .enumerate()
         .map(|(ix, block)| (ix as u64 + 100, block))
         .collect();
-    let (_, vcx) = cx.add_window_view(move |_, _| ExternalText { blocks, context });
+    let (_, mut vcx) = cx.add_window_view(move |_, _| ExternalText { blocks, context });
+    let vcx = &mut vcx;
     vcx.run_until_parked();
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(highlights.load(Ordering::SeqCst) > 0);

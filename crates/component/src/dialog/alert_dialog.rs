@@ -8,8 +8,8 @@ use crate::{
     StyledExt as _, WindowExt as _,
     button::ButtonVariant,
     dialog::{
-        Dialog, DialogButtonProps, DialogDescription, DialogEntrance, DialogFooter, DialogHeader,
-        DialogTitle,
+        DefaultButtonFocus, Dialog, DialogButtonProps, DialogDescription, DialogEntrance,
+        DialogFooter, DialogHeader, DialogTitle,
     },
     h_flex, v_flex,
 };
@@ -92,6 +92,10 @@ impl AlertDialog {
     }
 
     /// Set to use confirm dialog, with OK and Cancel buttons.
+    ///
+    /// Opened with [`crate::WindowExt::open_alert_dialog`], the dialog focuses
+    /// OK while [`Self::ok_variant`] is `Primary`, so Enter confirms. With any
+    /// other variant it focuses Cancel; use `Danger` for a destructive action.
     ///
     /// The default of [`AlertDialog`] has OK button.
     pub fn confirm(mut self) -> Self {
@@ -328,12 +332,24 @@ impl AlertDialog {
         self
     }
 
+    /// Takes the focus handles the window dialog layer keeps for this dialog.
+    pub(crate) fn with_default_button_focus(mut self, focus: Option<DefaultButtonFocus>) -> Self {
+        self.base.default_button_focus = focus;
+        self
+    }
+
     /// Build the styled dialog surface around the Base alert-dialog host.
-    pub(crate) fn build_surface(self, window: &mut Window, cx: &mut App) -> Dialog {
+    pub(crate) fn build_surface(mut self, _: &mut Window, cx: &mut App) -> Dialog {
         let button_props = self.base.button_props.clone();
         let has_title = self.icon.is_some() || self.title.is_some();
         let has_header = has_title || self.description.is_some();
         let has_footer = self.base.footer.is_some();
+        // The buttons keep their handles whatever the variant, so changing it
+        // while the alert is open does not drop focus.
+        let focus = self.base.default_button_focus.clone();
+        if has_footer || !button_props.is_ok_default() {
+            self.base.default_button_focus = None;
+        }
 
         self.base
             .when(has_header, |this| {
@@ -365,9 +381,11 @@ impl AlertDialog {
                 this.footer(
                     DialogFooter::new()
                         .when(button_props.is_cancel_shown(), |this| {
-                            this.child(button_props.render_cancel(window, cx))
+                            this.child(
+                                button_props.render_cancel(focus.as_ref().map(|f| &f.cancel)),
+                            )
                         })
-                        .child(button_props.render_ok(window, cx)),
+                        .child(button_props.render_ok(focus.as_ref().map(|f| &f.ok))),
                 )
             })
     }
@@ -440,7 +458,7 @@ mod tests {
     /// `confirm` asked for survives a later props value that never mentions it.
     #[gpui::test]
     fn button_props_after_confirm_keeps_the_cancel_button(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|_, cx| {
             let alert = AlertDialog::new(cx)
                 .confirm()
@@ -454,7 +472,7 @@ mod tests {
     /// The call order does not matter either way round.
     #[gpui::test]
     fn confirm_after_button_props_keeps_the_ok_text(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|_, cx| {
             let alert = AlertDialog::new(cx)
                 .button_props(DialogButtonProps::default().ok_text("Delete"))
@@ -469,7 +487,7 @@ mod tests {
     /// carries no callback of its own.
     #[gpui::test]
     fn button_props_after_on_ok_keeps_the_callback(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         let confirmed = Rc::new(Cell::new(0));
         let counter = confirmed.clone();
         cx.update(|window, cx| {
@@ -493,7 +511,7 @@ mod tests {
     /// The direct builders resolve to the same buttons as a props value.
     #[gpui::test]
     fn the_direct_builders_match_button_props(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|_, cx| {
             let direct = AlertDialog::new(cx)
                 .confirm()
@@ -524,7 +542,7 @@ mod tests {
     /// seats a short alert near the top of a tall window.
     #[gpui::test]
     fn margin_top_moves_the_alert_surface_off_the_default_offset(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|window, cx| {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert
@@ -556,7 +574,7 @@ mod tests {
     /// whatever its height.
     #[gpui::test]
     fn centered_seats_the_alert_surface_in_the_middle(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|window, cx| {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert
@@ -583,7 +601,7 @@ mod tests {
     /// documentation names; only `width` replaces it.
     #[gpui::test]
     fn default_width_is_the_dialog_default(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(800.), px(600.)));
+        let mut cx = window(cx, size(px(800.), px(600.)));
         cx.update(|window, cx| {
             window.open_alert_dialog(cx, |alert, _, _| {
                 alert

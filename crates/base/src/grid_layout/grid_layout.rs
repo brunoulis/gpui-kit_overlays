@@ -60,6 +60,7 @@ pub struct GridLayout {
     id: ElementId,
     state: Entity<GridLayoutState>,
     accessibility_label: SharedString,
+    accessibility_id: Option<SharedString>,
     items: Vec<GridItem>,
     style: StyleRefinement,
     row_height: Rems,
@@ -78,6 +79,7 @@ impl GridLayout {
             id: id.into(),
             state: state.clone(),
             accessibility_label: "Grid layout".into(),
+            accessibility_id: None,
             items: Vec::new(),
             style: StyleRefinement::default(),
             row_height: rems(2.5),
@@ -89,6 +91,12 @@ impl GridLayout {
             placeholder: None,
             resize_handle: None,
         }
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
     }
 
     /// Name the grid for assistive technology. Defaults to "Grid layout".
@@ -198,6 +206,7 @@ impl Styled for GridLayout {
 pub struct GridItem {
     id: SharedString,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     handle_only: bool,
     style: StyleRefinement,
     children: SmallVec<[AnyElement; 2]>,
@@ -208,10 +217,17 @@ impl GridItem {
         Self {
             id: id.into(),
             accessibility_label: None,
+            accessibility_id: None,
             handle_only: false,
             style: StyleRefinement::default(),
             children: SmallVec::new(),
         }
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
     }
 
     /// Name the item for assistive technology — usually its visible title.
@@ -469,6 +485,7 @@ impl RenderOnce for GridLayout {
                 .id("grid-layout-surface")
                 .role(Role::Group)
                 .aria_label(self.accessibility_label)
+                .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
                 .key_context(CONTEXT)
                 .relative()
                 .w_full()
@@ -697,6 +714,7 @@ impl ItemParts<'_> {
             .when_some(item.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(item.accessibility_id, |this, id| this.accessibility_id(id))
             .aria_selected(selected)
             .on_mouse_down(MouseButton::Left, {
                 let state = state.clone();
@@ -796,7 +814,7 @@ mod tests {
     ) -> (
         Entity<GridLayoutState>,
         Rc<RefCell<Vec<GridLayoutEvent>>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         harness_with(cx, None)
     }
@@ -807,7 +825,7 @@ mod tests {
     ) -> (
         Entity<GridLayoutState>,
         Rc<RefCell<Vec<GridLayoutEvent>>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(crate::init);
         let state = cx.update(|cx| {
@@ -826,11 +844,11 @@ mod tests {
             })
             .detach();
         });
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let state = state.clone();
             move |_, _| Harness { state, reflow }
         });
-        draw(cx);
+        draw(&mut cx);
         (state, events, cx)
     }
 
@@ -858,7 +876,8 @@ mod tests {
 
     #[gpui::test]
     fn dragging_an_item_moves_it_and_commits_on_release(cx: &mut TestAppContext) {
-        let (state, events, cx) = harness(cx);
+        let (state, events, mut cx) = harness(cx);
+        let cx = &mut cx;
 
         drag(
             cx,
@@ -879,7 +898,8 @@ mod tests {
 
     #[gpui::test]
     fn dragging_the_corner_resizes_an_item(cx: &mut TestAppContext) {
-        let (state, events, cx) = harness(cx);
+        let (state, events, mut cx) = harness(cx);
+        let cx = &mut cx;
         let row_height = cx.update(|window, _| rems(2.5).to_pixels(window.rem_size()));
         // Item `b` spans 400..790 across and two rows, with one gap, down.
         let corner = point(px(784.), row_height * 2. + px(4.));
@@ -902,7 +922,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_cancels_a_drag(cx: &mut TestAppContext) {
-        let (state, events, cx) = harness(cx);
+        let (state, events, mut cx) = harness(cx);
+        let cx = &mut cx;
 
         drag(
             cx,
@@ -920,7 +941,8 @@ mod tests {
 
     #[gpui::test]
     fn arrow_keys_move_the_clicked_item_and_tab_leaves_the_grid(cx: &mut TestAppContext) {
-        let (state, events, cx) = harness(cx);
+        let (state, events, mut cx) = harness(cx);
+        let cx = &mut cx;
 
         cx.simulate_click(point(px(50.), px(30.)), Modifiers::default());
         draw(cx);
@@ -964,7 +986,8 @@ mod tests {
 
     #[gpui::test]
     fn selecting_an_item_is_announced_once_per_change(cx: &mut TestAppContext) {
-        let (state, _, cx) = harness(cx);
+        let (state, _, mut cx) = harness(cx);
+        let cx = &mut cx;
         let selections = selections(&state, cx);
 
         cx.simulate_click(point(px(50.), px(30.)), Modifiers::default());
@@ -985,7 +1008,8 @@ mod tests {
 
     #[gpui::test]
     fn a_reflowed_grid_shows_a_copy_and_edits_nothing(cx: &mut TestAppContext) {
-        let (state, events, cx) = harness_with(cx, Some(1));
+        let (state, events, mut cx) = harness_with(cx, Some(1));
+        let cx = &mut cx;
         let stored = state.read_with(cx, |state, _| state.areas().to_vec());
 
         // `b` is stacked under `a`, which now spans the full width.

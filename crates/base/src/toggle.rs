@@ -259,14 +259,10 @@ mod tests {
         cx: &mut TestAppContext,
         pressed: bool,
         disabled: bool,
-    ) -> (
-        &mut VisualTestContext,
-        Rc<RefCell<Vec<bool>>>,
-        Rc<Cell<usize>>,
-    ) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<bool>>>, Rc<Cell<usize>>) {
         let changes = Rc::new(RefCell::new(Vec::new()));
         let keyboard_changes = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             let keyboard_changes = keyboard_changes.clone();
             move |_, _| Harness {
@@ -283,7 +279,8 @@ mod tests {
     #[gpui::test]
     fn pointer_requests_inverse_controlled_state_once(cx: &mut TestAppContext) {
         for (pressed, expected) in [(false, true), (true, false)] {
-            let (cx, changes, _) = harness(cx, pressed, false);
+            let (mut cx, changes, _) = harness(cx, pressed, false);
+            let cx = &mut cx;
             cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
             assert_eq!(changes.borrow().as_slice(), &[expected]);
         }
@@ -291,7 +288,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_and_space_use_one_native_keyboard_click_each(cx: &mut TestAppContext) {
-        let (cx, changes, keyboard_changes) = harness(cx, false, false);
+        let (mut cx, changes, keyboard_changes) = harness(cx, false, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         changes.borrow_mut().clear();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -311,7 +309,8 @@ mod tests {
 
     #[gpui::test]
     fn disabled_toggle_is_inert(cx: &mut TestAppContext) {
-        let (cx, changes, _) = harness(cx, false, true);
+        let (mut cx, changes, _) = harness(cx, false, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.simulate_keystrokes("enter space");
         assert!(changes.borrow().is_empty());
@@ -350,10 +349,11 @@ mod tests {
         }
 
         let captured = Arc::new(Mutex::new((None, None)));
-        let (_, context) = cx.add_window_view({
+        let (_, mut context) = cx.add_window_view({
             let captured = captured.clone();
             move |_, _| AlignmentProbe(captured)
         });
+        let context = &mut context;
         context.update(|window, cx| window.draw(cx).clear(cx));
 
         let (root, child) = *captured.lock().unwrap();
@@ -434,6 +434,7 @@ mod tests {
                             Toggle::new("enabled")
                                 .pressed(true)
                                 .accessibility_label("Bold")
+                                .accessibility_id("format.bold")
                                 .on_change(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -449,11 +450,13 @@ mod tests {
         }
         let captured: Captured = Arc::new(Mutex::new(None));
         let result = captured.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let (_, mut cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let (enabled, disabled) = result.lock().unwrap().take().unwrap();
         assert_eq!(enabled.role(), Role::Button);
         assert_eq!(enabled.label(), Some("Bold"));
+        assert_eq!(enabled.author_id(), Some("format.bold"));
         assert_eq!(enabled.toggled(), Some(Toggled::True));
         assert!(enabled.supports_action(accesskit::Action::Click));
         assert_eq!(disabled.toggled(), Some(Toggled::False));

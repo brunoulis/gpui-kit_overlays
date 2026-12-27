@@ -709,6 +709,7 @@ pub struct Slider {
     axis: Axis,
     disabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     focus: Option<FocusHandle>,
     base: Div,
     children: Vec<AnyElement>,
@@ -721,6 +722,7 @@ impl Slider {
             axis: Axis::Horizontal,
             disabled: false,
             accessibility_label: None,
+            accessibility_id: None,
             focus: None,
             base: div(),
             children: Vec::new(),
@@ -744,6 +746,12 @@ impl Slider {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -790,6 +798,7 @@ impl RenderOnce for Slider {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .aria_numeric_value(state.value().end() as f64)
             .aria_min_numeric_value(state.min_value() as f64)
             .aria_max_numeric_value(state.max_value() as f64)
@@ -1323,10 +1332,11 @@ mod tests {
         }
 
         for disabled in [false, true] {
-            let (_, cx) = cx.add_window_view(|_, cx| Thumb {
+            let (_, mut cx) = cx.add_window_view(|_, cx| Thumb {
                 state: cx.new(|_| SliderState::new()),
                 disabled,
             });
+            let cx = &mut cx;
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let thumb = crate::test_support::snapshots(window)
@@ -1347,14 +1357,17 @@ mod tests {
 
         impl Render for Focusable {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                Slider::new(&self.state).track_focus(&self.focus)
+                Slider::new(&self.state)
+                    .track_focus(&self.focus)
+                    .accessibility_id("player.volume")
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, cx| Focusable {
+        let (view, mut cx) = cx.add_window_view(|_, cx| Focusable {
             state: cx.new(|_| SliderState::new()),
             focus: cx.focus_handle(),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             let focus = view.read(cx).focus.clone();
             focus.focus(window, cx);
@@ -1364,6 +1377,7 @@ mod tests {
                 .find(|node| node.role() == Some(Role::Slider))
                 .expect("a slider node");
             assert_eq!(slider.focused(), Some(true));
+            assert_eq!(slider.author_id(), Some("player.volume"));
         });
     }
 
@@ -1379,9 +1393,10 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, cx| Volume {
+        let (_, mut cx) = cx.add_window_view(|_, cx| Volume {
             state: cx.new(|_| SliderState::new().min(-50.).default_value(-20.)),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let slider = crate::test_support::snapshots(window)
@@ -1434,11 +1449,12 @@ mod tests {
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, cx| Focusable {
+        let (view, mut cx) = cx.add_window_view(|_, cx| Focusable {
             state: cx.new(|_| SliderState::new().step(5.).default_value(50.)),
             focus: cx.focus_handle(),
             disabled: false,
         });
+        let cx = &mut cx;
         let state = view.read_with(cx, |view, _| view.state.clone());
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|window, cx| {
@@ -1604,10 +1620,10 @@ mod tests {
     fn sized(
         state: SliderState,
         cx: &mut gpui::TestAppContext,
-    ) -> (Entity<SliderState>, &mut gpui::VisualTestContext) {
-        let (holder, cx) = cx.add_window_view(|_, cx| Holder(cx.new(|_| state)));
-        let state = holder.read_with(cx, |holder, _| holder.0.clone());
-        state.update(cx, |state, _| {
+    ) -> (Entity<SliderState>, gpui::VisualTestContext) {
+        let (holder, mut cx) = cx.add_window_view(|_, cx| Holder(cx.new(|_| state)));
+        let state = holder.read_with(&cx, |holder, _| holder.0.clone());
+        state.update(&mut cx, |state, _| {
             state.set_bounds(Bounds::new(
                 gpui::point(px(0.), px(0.)),
                 gpui::size(px(100.), px(10.)),
@@ -1625,7 +1641,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_snaps_to_steps_counted_from_min(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().min(3.).max(103.).step(5.), cx);
+        let (state, mut cx) = sized(SliderState::new().min(3.).max(103.).step(5.), cx);
+        let cx = &mut cx;
         // 9 is between the steps 8 and 13, not next to 10.
         drag(&state, 6., false, cx);
         assert_eq!(
@@ -1636,7 +1653,8 @@ mod tests {
 
     #[gpui::test]
     fn a_right_to_left_slider_grows_from_the_right(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().step(25.), cx);
+        let (state, mut cx) = sized(SliderState::new().step(25.), cx);
+        let cx = &mut cx;
         cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
         // 30px from the left is 70px from the start edge on the right.
         drag(&state, 30., false, cx);
@@ -1657,7 +1675,8 @@ mod tests {
 
     #[gpui::test]
     fn a_dropped_thumb_stands_at_its_value(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().step(25.), cx);
+        let (state, mut cx) = sized(SliderState::new().step(25.), cx);
+        let cx = &mut cx;
         drag(&state, 30., false, cx);
         state.read_with(cx, |state, _| {
             assert_eq!(state.value(), SliderValue::Single(25.));
@@ -1677,7 +1696,8 @@ mod tests {
 
     #[gpui::test]
     fn a_range_and_step_set_after_construction_drive_the_thumb(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().default_value(50.), cx);
+        let (state, mut cx) = sized(SliderState::new().default_value(50.), cx);
+        let cx = &mut cx;
         state.update_in(cx, |state, window, cx| {
             state.set_max(200., window, cx);
             state.set_min(-50., window, cx);
@@ -1705,7 +1725,8 @@ mod tests {
     #[gpui::test]
     fn a_zero_step_drags_continuously(cx: &mut gpui::TestAppContext) {
         for step in [0., -5., f32::NAN, f32::INFINITY] {
-            let (state, cx) = sized(SliderState::new().step(step), cx);
+            let (state, mut cx) = sized(SliderState::new().step(step), cx);
+            let cx = &mut cx;
             drag(&state, 30., false, cx);
             state.read_with(cx, |state, _| {
                 let value = state.value().end();
@@ -1717,7 +1738,8 @@ mod tests {
 
     #[gpui::test]
     fn an_accessibility_step_reports_a_change_then_a_release(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().default_value(99.), cx);
+        let (state, mut cx) = sized(SliderState::new().default_value(99.), cx);
+        let cx = &mut cx;
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let events = events.clone();
@@ -1746,7 +1768,8 @@ mod tests {
 
     #[gpui::test]
     fn accessibility_set_value_moves_the_reported_thumb(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().step(5.).default_value((20., 60.)), cx);
+        let (state, mut cx) = sized(SliderState::new().step(5.).default_value((20., 60.)), cx);
+        let cx = &mut cx;
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             let events = events.clone();
@@ -1789,7 +1812,8 @@ mod tests {
             SliderState::new().default_value((60., 20.)),
         ];
         for state in cases {
-            let (state, cx) = sized(state, cx);
+            let (state, mut cx) = sized(state, cx);
+            let cx = &mut cx;
             let before = state.read_with(cx, |state, _| state.value());
             let changes = std::rc::Rc::new(std::cell::Cell::new(0));
             cx.update(|_, cx| {
@@ -1816,7 +1840,8 @@ mod tests {
 
     #[gpui::test]
     fn an_accessibility_step_keeps_a_range(cx: &mut gpui::TestAppContext) {
-        let (state, cx) = sized(SliderState::new().default_value((20., 60.)), cx);
+        let (state, mut cx) = sized(SliderState::new().default_value((20., 60.)), cx);
+        let cx = &mut cx;
         let step = |start: bool, delta: f32, cx: &mut gpui::VisualTestContext| {
             state.update_in(cx, |state, window, cx| {
                 state.step_thumb(start, delta, window, cx)
@@ -1856,10 +1881,11 @@ mod tests {
         }
 
         let reported = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let reported = reported.clone();
             move |_, _| Probe(reported)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(reported.get(), Some(1.), "a hundredth of 0..100");
     }

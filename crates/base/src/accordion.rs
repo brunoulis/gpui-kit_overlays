@@ -401,7 +401,7 @@ mod tests {
             }
         }
 
-        let (_, window) = cx.add_window_view({
+        let (_, mut window) = cx.add_window_view({
             let requested = requested.clone();
             let captured = captured.clone();
             move |_, _| Probe {
@@ -409,6 +409,7 @@ mod tests {
                 captured,
             }
         });
+        let window = &mut window;
         window.update(|window, cx| window.draw(cx).clear(cx));
 
         let node = captured.borrow_mut().take().unwrap();
@@ -439,9 +440,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         open: bool,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<bool>>>) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<bool>>>) {
         let requested = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let requested = requested.clone();
             move |_, _| TriggerHarness {
                 open,
@@ -455,11 +456,13 @@ mod tests {
 
     #[gpui::test]
     fn pointer_requests_next_controlled_state_and_respects_disabled(cx: &mut gpui::TestAppContext) {
-        let (cx, requested) = harness(cx, false, false);
+        let (mut cx, requested) = harness(cx, false, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(&*requested.borrow(), &[true]);
 
-        let (cx, requested) = harness(cx, true, true);
+        let (mut cx, requested) = harness(cx, true, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert!(requested.borrow().is_empty());
     }
@@ -497,10 +500,11 @@ mod tests {
             }
         }
 
-        let (_, view) = cx.add_window_view({
+        let (_, mut view) = cx.add_window_view({
             let captured = captured.clone();
             move |_, _| Probe(captured)
         });
+        let view = &mut view;
         view.update(|window, cx| window.draw(cx).clear(cx));
         let nodes = captured.borrow();
         assert_eq!(nodes[0].role(), Role::Heading);
@@ -536,10 +540,11 @@ mod tests {
     #[gpui::test]
     fn a_disabled_trigger_marks_its_node_disabled(cx: &mut gpui::TestAppContext) {
         let nodes = std::rc::Rc::default();
-        let (_, view) = cx.add_window_view({
+        let (_, mut view) = cx.add_window_view({
             let nodes = std::rc::Rc::clone(&nodes);
             move |_, _| DisabledProbe { nodes }
         });
+        let view = &mut view;
         view.update(|window, cx| window.draw(cx).clear(cx));
 
         let nodes = nodes.borrow();

@@ -146,7 +146,8 @@ mod tests {
 
     #[gpui::test]
     fn legacy_link_prepaints_children(cx: &mut TestAppContext) {
-        let (cx, _) = harness(cx, false);
+        let (mut cx, _) = harness(cx, false);
+        let cx = &mut cx;
         let bounds = cx
             .debug_bounds("legacy-link-child")
             .expect("legacy Link child must participate in layout and prepaint");
@@ -158,10 +159,10 @@ mod tests {
     fn harness(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (&mut gpui::VisualTestContext, Rc<Cell<usize>>) {
+    ) -> (gpui::VisualTestContext, Rc<Cell<usize>>) {
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, _| LinkHarness { disabled, clicks }
         });
@@ -171,10 +172,14 @@ mod tests {
 
     #[gpui::test]
     fn legacy_link_preserves_pointer_open_and_callback(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, false);
+        let (mut cx, clicks) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
-        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
+        assert_eq!(
+            cx.platform().opened_url().as_deref(),
+            Some("https://example.com")
+        );
         assert_eq!(clicks.get(), 1);
     }
 
@@ -182,26 +187,28 @@ mod tests {
     /// opened and no click handler runs.
     #[gpui::test]
     fn legacy_link_ignores_activation_when_disabled(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, true);
+        let (mut cx, clicks) = harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
         assert_eq!(clicks.get(), 0);
     }
 
     #[gpui::test]
     fn legacy_link_remains_pointer_only(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, false);
+        let (mut cx, clicks) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter space");
 
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
         assert_eq!(clicks.get(), 0);
     }
 
     #[gpui::test]
     fn a_disabled_link_is_marked_disabled_for_assistive_technology(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|window, cx| {
             for disabled in [false, true] {
                 let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);

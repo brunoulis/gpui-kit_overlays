@@ -165,6 +165,39 @@ impl InlineFlowFrameState {
         }
         self.layouts.push(layout);
     }
+
+    /// Returns `current` if it already matches `bounds_size` (either by its
+    /// `wrap_width` or by its measured size within one logical pixel), or the
+    /// most recently cached layout that does. Guards `prepaint` if a Taffy
+    /// `ComputeSize` probe overwrites `current` after `PerformLayout`.
+    fn layout_for_bounds(
+        &self,
+        current: Rc<InlineFlowLayout>,
+        bounds_size: Size<Pixels>,
+        white_space: WhiteSpace,
+    ) -> Rc<InlineFlowLayout> {
+        if white_space != WhiteSpace::Normal || layout_matches_bounds(&current, bounds_size) {
+            return current;
+        }
+        self.layouts
+            .iter()
+            .rev()
+            .find(|layout| layout_matches_bounds(layout, bounds_size))
+            .cloned()
+            .unwrap_or(current)
+    }
+}
+
+/// Whether `layout` could have produced `bounds_size` in `PerformLayout`:
+/// either its `wrap_width` matches the final width (within one logical pixel
+/// for post-layout edge snapping) or its measured size matches both axes.
+fn layout_matches_bounds(layout: &InlineFlowLayout, bounds_size: Size<Pixels>) -> bool {
+    let close = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    layout
+        .wrap_width
+        .is_some_and(|width| close(width, bounds_size.width))
+        || (close(layout.size.width, bounds_size.width)
+            && close(layout.size.height, bounds_size.height))
 }
 
 /// Everything but the wrap width that a flow's layout depends on.
@@ -576,11 +609,15 @@ impl Element for InlineFlow {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let frame_state = request_layout.frame_state.clone();
-        let Some(layout) = request_layout.current.borrow().clone() else {
+        let Some(current) = request_layout.current.borrow().clone() else {
             return Vec::new();
         };
         let typography = request_layout.typography.clone();
         let text_style = &typography.text_style;
+        let layout =
+            frame_state
+                .borrow()
+                .layout_for_bounds(current, bounds.size, text_style.white_space);
         let mut elements = Vec::with_capacity(layout.fragments.len());
         // Lines are laid out from the left. Like GPUI's text, the flow lines
         // them up within the width it is given, from its left edge when a
@@ -1126,12 +1163,7 @@ fn prepare_objects(
                 style,
             } => {
                 let style = text_style.clone().highlight(*style);
-                let context = super::InlineRenderContext::new(
-                    style.clone(),
-                    style.font_size.to_pixels(window.rem_size()),
-                    style.line_height_in_pixels(window.rem_size()),
-                    window.rem_size(),
-                );
+                let context = super::InlineRenderContext::new(style.clone(), window.rem_size());
                 // Must be the id `InlineObject` paints under: GPUI asserts a
                 // stateful child (a plugin's HoverCard) sees the same id path
                 // in request_layout as in prepaint, and the element is laid
@@ -1256,9 +1288,16 @@ fn layout_measured_flow(
     let body_overflow_above = (body_line.ascent - body_baseline).max(Pixels::ZERO);
     let body_overflow_below = (body_line.descent - (line_height - body_baseline)).max(Pixels::ZERO);
 
-    for line_range in line_ranges {
+    for LineRange {
+        range: line_range,
+        fit_width,
+    } in line_ranges
+    {
         let mut line_fragments = Vec::new();
         let mut line_width = Pixels::ZERO;
+        // The width of the line's trailing spaces, left out of `line_width`
+        // so that `text_align` places the line by its visible text.
+        let mut trailing_width = Pixels::ZERO;
         let mut line_ascent = body_baseline;
         let mut line_descent = line_height - body_baseline;
         // `top` and `bottom` images align with the whole line box, which is
@@ -1327,13 +1366,15 @@ fn layout_measured_flow(
                         line_descent =
                             line_descent.max(glyph_size.height - baseline - body_overflow_below);
                         let trailing = subtext.len() - subtext.trim_end_matches(' ').len();
-                        line_width += if trailing > 0 && item_start + end == line_range.end {
-                            shaped_line.x_for_index(subtext.len() - trailing)
+                        if trailing > 0 && item_start + end == line_range.end {
+                            let visible = shaped_line.x_for_index(subtext.len() - trailing)
                                 + insets.left
-                                + insets.right
+                                + insets.right;
+                            line_width += visible;
+                            trailing_width = width - visible;
                         } else {
-                            width
-                        };
+                            line_width += width;
+                        }
                         line_fragments.push(LineFragmentLayout {
                             item_ix,
                             kind: LineFragmentKind::Text {
@@ -1496,15 +1537,28 @@ fn layout_measured_flow(
             fragments.push(positioned);
         }
 
-        max_width = max_width.max(line_width);
+        // `line_ranges` counts trailing spaces and measures against whole-line
+        // shaped spans (and wrapper budgets for non-opportunity breaks) when
+        // fitting a line, so the flow keeps room for them: laid out again at
+        // the width it measured, it wraps the same. Spaces that hang past the
+        // wrap width take no room.
+        let full_width = line_width + trailing_width;
+        max_width = max_width
+            .max(line_width)
+            .max(wrap_width.map_or(full_width, |wrap_width| full_width.min(wrap_width)))
+            .max(fit_width);
         y += line_ascent + line_descent;
     }
 
+    // Round up to whole logical pixels (matching GPUI's `TextLayout`), so
+    // integer layout snapping (`.floor()` / `.round()`) on a shrink-to-fit
+    // container's second layout pass cannot narrow the flow below the width
+    // `line_ranges` required and trigger an extra wrap.
     InlineFlowLayout {
         fragments,
         lines,
         empty_lines,
-        size: size(max_width, y),
+        size: size(max_width.ceil(), y),
         wrap_width,
     }
 }
@@ -1726,6 +1780,16 @@ fn overlapping<'a, T>(
     &entries[first..first + len]
 }
 
+/// One wrapped line's flow byte range and the minimum wrap width `line_ranges`
+/// needed to keep it from wrapping earlier when re-measured.
+struct LineRange {
+    range: Range<usize>,
+    fit_width: Pixels,
+}
+
+/// Splits `flow` into wrapped line ranges along with each line's required
+/// `fit_width` so re-measuring the flow at its reported width cannot wrap onto
+/// more lines.
 fn line_ranges(
     flow: &FlowItems,
     image_sizes: &[Option<Size<Pixels>>],
@@ -1733,7 +1797,7 @@ fn line_ranges(
     text_style: &TextStyle,
     wrap_width: Option<Pixels>,
     window: &mut Window,
-) -> Vec<Range<usize>> {
+) -> Vec<LineRange> {
     let mut hard_lines = Vec::new();
     let mut line_start = 0;
 
@@ -1749,7 +1813,13 @@ fn line_ranges(
     hard_lines.push(line_start..flow.len());
 
     let Some(wrap_width) = wrap_width else {
-        return hard_lines;
+        return hard_lines
+            .into_iter()
+            .map(|range| LineRange {
+                range,
+                fit_width: Pixels::ZERO,
+            })
+            .collect();
     };
     let rem_size = window.rem_size();
     let font_size = text_style.font_size.to_pixels(rem_size);
@@ -1760,7 +1830,10 @@ fn line_ranges(
 
     for hard_line in hard_lines {
         if hard_line.is_empty() {
-            ranges.push(hard_line);
+            ranges.push(LineRange {
+                range: hard_line,
+                fit_width: Pixels::ZERO,
+            });
             continue;
         }
         let mut wrap_fragments = Vec::new();
@@ -1812,7 +1885,8 @@ fn line_ranges(
             fragments.start_line(start - hard_line.start);
             let mut budget = wrap_width;
             let mut end = fragments.next_wrap(&mut wrapper, budget, start, hard_line.end);
-            let mut overflow = spans.width(start..end) - wrap_width;
+            let mut line_span_width = spans.width(start..end);
+            let mut overflow = line_span_width - wrap_width;
             // Shrink the wrapper's budget by the overflow until it breaks earlier,
             // doubling the step while the break stays put. A single glyph wider
             // than the line keeps its line and overflows as before.
@@ -1825,7 +1899,8 @@ fn line_ranges(
                 let tighter = fragments.next_wrap(&mut wrapper, budget, start, hard_line.end);
                 if tighter < end {
                     end = tighter;
-                    overflow = spans.width(start..end) - wrap_width;
+                    line_span_width = spans.width(start..end);
+                    overflow = line_span_width - wrap_width;
                     step = overflow;
                 } else {
                     step = step * 2.;
@@ -1834,33 +1909,56 @@ fn line_ranges(
             // The wrapper can also break a rest that fits: kerning makes a
             // shaped run narrower than its summed characters. A table column
             // sized to its measured text would drop its last character.
-            if end < hard_line.end && spans.fit(start..hard_line.end, wrap_width) {
+            if end < hard_line.end
+                && let Some(width) = spans.fit_width(start..hard_line.end, wrap_width)
+            {
                 end = hard_line.end;
+                line_span_width = width;
             }
             // For the same reason the wrapper can break before a word that
             // fits once shaped, which GPUI's plain text layout keeps on the
             // line. Move the break to the last opportunity whose shaped run
             // fits, so a paragraph wraps the same with or without an object.
+            let mut broke_at_opportunity = end == hard_line.end;
             if end < hard_line.end {
                 let opportunities =
                     opportunities.get_or_insert_with(|| fragments.break_opportunities());
                 let after = opportunities.partition_point(|&ix| hard_line.start + ix <= end);
                 for &ix in &opportunities[after..] {
-                    if !spans.fit(start..hard_line.start + ix, wrap_width) {
+                    let Some(width) = spans.fit_width(start..hard_line.start + ix, wrap_width)
+                    else {
                         break;
-                    }
+                    };
                     end = hard_line.start + ix;
+                    line_span_width = width;
                 }
+                broke_at_opportunity = opportunities
+                    .binary_search(&(end - hard_line.start))
+                    .is_ok();
             }
+            // Keep the exact shaped width `line_ranges` checked against
+            // `wrap_width` (before hanging punctuation/spaces), avoiding f32
+            // subtraction and whole-line-vs-subline shaping drift. When the
+            // break is not a `break_opportunities` boundary (e.g. a mid-word
+            // break or right after an atomic element), check whether
+            // `next_wrap` would break earlier at `line_span_width` (which
+            // happens when kerning makes the shaped run narrower than the
+            // wrapper's summed characters); if so, keep `budget`.
+            let mut fit_width = line_span_width;
+            if !broke_at_opportunity
+                && fragments.next_wrap(&mut wrapper, line_span_width, start, hard_line.end) < end
+            {
+                fit_width = fit_width.max(budget);
+            }
+            fit_width = fit_width.min(wrap_width);
             if end > start && end < hard_line.end {
                 end += hanging_len(flow, &fragments, hard_line.start, end, hard_line.end);
             }
-            ranges.push(start..end);
+            ranges.push(LineRange {
+                range: start..end,
+                fit_width,
+            });
             start = end;
-        }
-
-        if hard_line.is_empty() {
-            ranges.push(hard_line.clone());
         }
     }
 
@@ -2302,18 +2400,18 @@ impl ShapedSpans {
         spans.iter().map(|span| span.width_in(&range)).sum()
     }
 
-    /// Whether `range` fits in `width`, as `self.width(range) <= width`,
-    /// without measuring past the span that takes it over `width`.
-    fn fit(&self, range: Range<usize>, width: Pixels) -> bool {
+    /// Returns `Some(self.width(range))` when `range` fits in `width`,
+    /// stopping early as soon as a nonnegative prefix exceeds `width`.
+    fn fit_width(&self, range: Range<usize>, width: Pixels) -> Option<Pixels> {
         let mut sum = Pixels::ZERO;
         for span in overlapping(&self.spans, self.sorted, &range, ShapedSpan::range) {
             count_line_work(1);
             sum += span.width_in(&range);
             if self.nonnegative && sum > width {
-                return false;
+                return None;
             }
         }
-        sum <= width
+        (sum <= width).then_some(sum)
     }
 }
 
@@ -2713,10 +2811,11 @@ mod tests {
         #[gpui::test]
         fn an_unchanged_flow_is_not_laid_out_again(cx: &mut TestAppContext) {
             cx.update(crate::init);
-            let (_, cx) = cx.add_window_view(|_, cx| Answer {
+            let (_, mut cx) = cx.add_window_view(|_, cx| Answer {
                 state: cx.new(|cx| TextViewState::markdown("Call `foo` now.", cx)),
                 width: px(300.),
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             draw(cx);
             let after_first_frame = layouts();
@@ -2731,10 +2830,11 @@ mod tests {
 
         fn assert_bubbles_are_not_laid_out_again(widths: Vec<Pixels>, cx: &mut TestAppContext) {
             cx.update(crate::init);
-            let (_, cx) = cx.add_window_view(|_, cx| Bubbles {
+            let (_, mut cx) = cx.add_window_view(|_, cx| Bubbles {
                 state: cx.new(|cx| TextViewState::markdown(BUBBLE_ANSWER, cx)),
                 widths,
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             draw(cx);
             let after_first_frame = layouts();
@@ -2763,10 +2863,11 @@ mod tests {
         #[gpui::test]
         fn a_flow_is_laid_out_again_at_another_width(cx: &mut TestAppContext) {
             cx.update(crate::init);
-            let (answer, cx) = cx.add_window_view(|_, cx| Answer {
+            let (answer, mut cx) = cx.add_window_view(|_, cx| Answer {
                 state: cx.new(|cx| TextViewState::markdown("Call `foo` now.", cx)),
                 width: px(300.),
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             draw(cx);
             let before = layouts();
@@ -2783,10 +2884,11 @@ mod tests {
         #[gpui::test]
         fn a_flow_is_laid_out_again_when_its_text_changes(cx: &mut TestAppContext) {
             cx.update(crate::init);
-            let (answer, cx) = cx.add_window_view(|_, cx| Answer {
+            let (answer, mut cx) = cx.add_window_view(|_, cx| Answer {
                 state: cx.new(|cx| TextViewState::markdown("Call `foo` now.", cx)),
                 width: px(300.),
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             draw(cx);
             let before = layouts();
@@ -2828,12 +2930,36 @@ mod tests {
         );
     }
 
+    /// If a trailing sizing probe leaves a mismatched layout in `current`,
+    /// `layout_for_bounds` recovers the cached layout matching `bounds`.
+    #[test]
+    fn prepaint_recovers_cached_layout_after_stale_probe() {
+        let mut state = InlineFlowFrameState::default();
+        let wrapped = Rc::new(InlineFlowLayout {
+            wrap_width: Some(px(240.)),
+            size: size(px(230.), px(64.)),
+            ..Default::default()
+        });
+        let probe = Rc::new(InlineFlowLayout {
+            wrap_width: None,
+            size: size(px(600.), px(16.)),
+            ..Default::default()
+        });
+        state.push_layout(wrapped.clone());
+        state.push_layout(probe.clone());
+
+        let chosen = state.layout_for_bounds(probe, size(px(240.), px(64.)), WhiteSpace::Normal);
+        assert!(Rc::ptr_eq(&chosen, &wrapped));
+    }
+
     #[test]
     fn atomic_objects_wrap_and_share_a_baseline_at_multiple_font_sizes() {
         use super::super::inline::test_draw::in_prepaint;
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::TestApp;
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        use gpui::TestAppContext;
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, |window, cx| {
             for scale in [1., 1.5, 2.] {
                 let style = TextStyle {
@@ -2932,7 +3058,7 @@ mod tests {
         width: Option<DefiniteLength>,
     ) -> (Size<Pixels>, Pixels) {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Context, IntoElement, Render, Styled as _, TestApp};
+        use gpui::{Context, IntoElement, Render, Styled as _, TestAppContext};
 
         struct Probe {
             source: ImageSource,
@@ -2972,14 +3098,16 @@ mod tests {
         }
 
         let measured = Rc::new(Cell::new(None));
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Probe {
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Probe {
             source,
             alt: SharedString::from(alt.to_string()),
             width,
             measured: measured.clone(),
         });
-        window.draw();
+        crate::test_support::draw_window(window, &mut app);
         (
             measured.get().expect("measured in prepaint"),
             WideMonoTextSystem::width_of(alt, BODY, px(10.)),
@@ -3075,10 +3203,11 @@ mod tests {
 
         cx.update(crate::init);
         let measured = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let measured = measured.clone();
             move |_, _| Flow { measured }
         });
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -3094,10 +3223,12 @@ mod tests {
     #[test]
     fn inline_image_wider_than_the_wrap_is_narrowed_to_it() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{AbsoluteLength, Empty, TestApp};
+        use gpui::{AbsoluteLength, Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(10.)),
@@ -3112,9 +3243,11 @@ mod tests {
         }];
         let image_sizes = vec![Some(size(px(200.), px(60.)))];
 
-        let layout = window.update(|_, window, cx| {
-            layout_flow(&items, &image_sizes, &style, Some(px(100.)), window, cx)
-        });
+        let layout = window
+            .update(&mut app, |_, window, cx| {
+                layout_flow(&items, &image_sizes, &style, Some(px(100.)), window, cx)
+            })
+            .unwrap();
 
         let image = layout
             .fragments
@@ -3138,10 +3271,12 @@ mod tests {
     #[test]
     fn inline_image_vertical_align_places_it_against_the_text() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{AbsoluteLength, Empty, TestApp};
+        use gpui::{AbsoluteLength, Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(20.)),
@@ -3164,9 +3299,11 @@ mod tests {
                 },
             ];
             let image_sizes = vec![None, Some(size(px(6.), image_height))];
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &image_sizes, &style, None, window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &image_sizes, &style, None, window, cx)
+                })
+                .unwrap();
             let line_height = layout.size.height;
             let top = layout
                 .fragments
@@ -3204,10 +3341,12 @@ mod tests {
     #[test]
     fn top_and_bottom_images_align_with_the_line_box() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{AbsoluteLength, Empty, TestApp};
+        use gpui::{AbsoluteLength, Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(20.)),
@@ -3231,9 +3370,11 @@ mod tests {
                 items.push(image(align));
                 image_sizes.push(Some(size(px(6.), height)));
             }
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &image_sizes, &style, None, window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &image_sizes, &style, None, window, cx)
+                })
+                .unwrap();
             let tops = layout
                 .fragments
                 .iter()
@@ -3268,10 +3409,12 @@ mod tests {
     #[test]
     fn inline_code_near_the_wrap_width_does_not_overflow_the_flow() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{AbsoluteLength, Empty, HighlightStyle, TestApp};
+        use gpui::{AbsoluteLength, Empty, HighlightStyle, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
 
         let font_size = px(10.);
         let text_style = TextStyle {
@@ -3317,16 +3460,18 @@ mod tests {
             + image_size.width
             + WideMonoTextSystem::width_of("code_span_here", MONO, font_size);
 
-        let layout = window.update(|_, window, cx| {
-            layout_flow(
-                &items,
-                &image_sizes,
-                &text_style,
-                Some(wrap_width),
-                window,
-                cx,
-            )
-        });
+        let layout = window
+            .update(&mut app, |_, window, cx| {
+                layout_flow(
+                    &items,
+                    &image_sizes,
+                    &text_style,
+                    Some(wrap_width),
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
 
         assert!(
             layout.size.width <= wrap_width,
@@ -3402,10 +3547,12 @@ mod tests {
     #[test]
     fn a_word_that_fits_once_kerned_stays_on_the_line() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(10.)),
@@ -3418,9 +3565,11 @@ mod tests {
                 highlights: Arc::default(),
             }];
             let layout = with_kerning(kerning, || {
-                window.update(|_, window, cx| {
-                    layout_flow(&items, &[None], &style, Some(px(width)), window, cx)
-                })
+                window
+                    .update(&mut app, |_, window, cx| {
+                        layout_flow(&items, &[None], &style, Some(px(width)), window, cx)
+                    })
+                    .unwrap()
             });
             row_texts(&layout)
         };
@@ -3455,10 +3604,12 @@ mod tests {
     #[test]
     fn a_paragraph_with_an_object_wraps_like_plain_text_when_kerned() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let font_size = px(10.);
         let style = TextStyle {
             font_family: BODY.into(),
@@ -3486,31 +3637,34 @@ mod tests {
         let mut differ = Vec::new();
         for width in (60..=300).map(|n| px(n as f32)) {
             let (flow, plain) = with_kerning(60., || {
-                window.update(|_, window, cx| {
-                    let flow = layout_flow(&items, &image_sizes, &style, Some(width), window, cx);
-                    let lines = window
-                        .text_system()
-                        .shape_text(
-                            SharedString::from(text),
-                            font_size,
-                            &[style.to_run(text.len())],
-                            Some(width),
-                            None,
-                        )
-                        .unwrap();
-                    let line = &lines[0];
-                    let mut plain = Vec::new();
-                    let mut start = 0;
-                    for boundary in line.wrap_boundaries() {
-                        let end = line.unwrapped_layout.runs[boundary.run_ix].glyphs
-                            [boundary.glyph_ix]
-                            .index;
-                        plain.push(text[start..end].to_string());
-                        start = end;
-                    }
-                    plain.push(text[start..].to_string());
-                    (flow, plain)
-                })
+                window
+                    .update(&mut app, |_, window, cx| {
+                        let flow =
+                            layout_flow(&items, &image_sizes, &style, Some(width), window, cx);
+                        let lines = window
+                            .text_system()
+                            .shape_text(
+                                SharedString::from(text),
+                                font_size,
+                                &[style.to_run(text.len())],
+                                Some(width),
+                                None,
+                            )
+                            .unwrap();
+                        let line = &lines[0];
+                        let mut plain = Vec::new();
+                        let mut start = 0;
+                        for boundary in line.wrap_boundaries() {
+                            let end = line.unwrapped_layout.runs[boundary.run_ix].glyphs
+                                [boundary.glyph_ix]
+                                .index;
+                            plain.push(text[start..end].to_string());
+                            start = end;
+                        }
+                        plain.push(text[start..].to_string());
+                        (flow, plain)
+                    })
+                    .unwrap()
             });
             let mut rows = row_texts(&flow);
             assert_eq!(rows.pop().as_deref(), Some("▣"), "at {width:?}");
@@ -3521,13 +3675,156 @@ mod tests {
         assert!(differ.is_empty(), "{differ:#?}");
     }
 
+    /// A box that shrinks to its text lays the flow out again at the width it
+    /// measured, which has to wrap the same way.
+    #[test]
+    fn a_flow_wraps_the_same_at_the_width_it_measured() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
+        use gpui::{Empty, TestAppContext};
+
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(10.)),
+            ..Default::default()
+        };
+        let mut differ = Vec::new();
+        for text in ["aaaa bbbb cc", "aaaa bbbb  cc", "aaaa bbbb \ncc"] {
+            let items = vec![MeasureItem::Text {
+                text: SharedString::from(text),
+                links: Arc::default(),
+                highlights: Arc::default(),
+            }];
+            let widths = (20..=80).map(|width| Some(px(width as f32)));
+            for width in widths.chain([None]) {
+                let (first, again) = with_kerning(0., || {
+                    window
+                        .update(&mut app, |_, window, cx| {
+                            let first = layout_flow(&items, &[None], &style, width, window, cx);
+                            let shrunk = Some(first.size.width);
+                            let again = layout_flow(&items, &[None], &style, shrunk, window, cx);
+                            (first, again)
+                        })
+                        .unwrap()
+                });
+                if row_texts(&first) != row_texts(&again) {
+                    differ.push((
+                        width,
+                        first.size.width,
+                        row_texts(&first),
+                        row_texts(&again),
+                    ));
+                }
+            }
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
+    }
+
+    /// Re-measuring an inline-code flow at the width it reported (or after
+    /// integer floor/round snapping) must never wrap onto more lines, even with
+    /// kerning, fractional font sizes, or oversized words.
+    #[test]
+    fn inline_code_flow_measurement_is_idempotent_across_widths_and_kerning() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem, with_kerning};
+        use gpui::{Empty, TestAppContext};
+
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
+
+        let repeated_words = format!("prefix `a` {}", "word ".repeat(30));
+        let ship_prompt = "Run `/ship <additional instructions>` to commit these changes, \
+            push the branch to the intended remote, and monitor the PR until merged.\n\n\
+            Follow up with `cargo test` if CI reports a failure in an unrelated crate.";
+        let long_unbroken = "prefix `a` supercalifragilisticexpialidocious end";
+
+        let mut failures = Vec::new();
+        for (label, source) in [
+            ("repeated_words", repeated_words.as_str()),
+            ("ship_prompt", ship_prompt),
+            ("long_unbroken", long_unbroken),
+        ] {
+            let items = vec![marked_text(source)];
+            for font_size in [px(10.), px(14.), px(13.3)] {
+                let style = TextStyle {
+                    font_family: BODY.into(),
+                    font_size: AbsoluteLength::Pixels(font_size),
+                    ..Default::default()
+                };
+                for kerning in [0., 60., -60.] {
+                    for width_int in (80..=420).step_by(7) {
+                        for frac in [0., 0.3] {
+                            let width = Some(px(width_int as f32 + frac));
+                            with_kerning(kerning, || {
+                                window
+                                    .update(&mut app, |_, window, cx| {
+                                        let first =
+                                            layout_flow(&items, &[None], &style, width, window, cx);
+                                        for (mode, candidate) in [
+                                            ("exact", first.size.width),
+                                            ("floor", first.size.width.floor()),
+                                            ("round", first.size.width.round()),
+                                        ] {
+                                            let second = layout_flow(
+                                                &items,
+                                                &[None],
+                                                &style,
+                                                Some(candidate),
+                                                window,
+                                                cx,
+                                            );
+                                            if second.size.height > first.size.height
+                                                || second.lines.len() > first.lines.len()
+                                            {
+                                                failures.push((
+                                                    label,
+                                                    font_size,
+                                                    kerning,
+                                                    width,
+                                                    mode,
+                                                    first.size,
+                                                    first.lines.len(),
+                                                    second.size,
+                                                    second.lines.len(),
+                                                ));
+                                            }
+                                        }
+                                    })
+                                    .unwrap();
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let exact_failures: Vec<_> = failures
+            .iter()
+            .filter(|f| f.4 == "exact")
+            .take(10)
+            .collect();
+        let exact_count = failures.iter().filter(|f| f.4 == "exact").count();
+        let floor_count = failures.iter().filter(|f| f.4 == "floor").count();
+        let round_count = failures.iter().filter(|f| f.4 == "round").count();
+        assert!(
+            failures.is_empty(),
+            "inline flow wrapped onto more lines on re-measure (exact={exact_count}, floor={floor_count}, round={round_count}; exact samples: {exact_failures:#?}, first 5 overall: {:#?})",
+            &failures[..failures.len().min(5)]
+        );
+    }
+
     #[test]
     fn a_period_or_space_after_inline_code_as_wide_as_the_line_stays_on_it() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{AbsoluteLength, Empty, HighlightStyle, TestApp};
+        use gpui::{AbsoluteLength, Empty, HighlightStyle, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let font_size = px(10.);
         let text_style = TextStyle {
             font_family: SharedString::from(BODY),
@@ -3549,9 +3846,11 @@ mod tests {
                 highlights: Arc::from([(code..code + span.len(), code_highlight.clone())]),
             }];
             let wrap_width = WideMonoTextSystem::width_of(span, MONO, font_size);
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &[None], &text_style, Some(wrap_width), window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &[None], &text_style, Some(wrap_width), window, cx)
+                })
+                .unwrap();
             let mut lines: Vec<(Pixels, String)> = Vec::new();
             for fragment in &layout.fragments {
                 if let PositionedFragment::Text { text, origin, .. } = fragment {
@@ -3583,9 +3882,11 @@ mod tests {
     #[test]
     fn long_inline_code_wraps_in_mixed_flow() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(10.)),
@@ -3618,9 +3919,11 @@ mod tests {
                 },
             ];
             let image_sizes = vec![Some(size(px(10.), px(10.))), None];
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &image_sizes, &style, Some(px(100.)), window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &image_sizes, &style, Some(px(100.)), window, cx)
+                })
+                .unwrap();
             assert!(layout.size.width <= px(100.), "{text:?}: {:?}", layout.size);
             let reconstructed: String = layout
                 .fragments
@@ -3641,10 +3944,12 @@ mod tests {
     #[test]
     fn long_inline_code_word_fills_each_line() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let font_size = px(10.);
         let style = TextStyle {
             font_family: BODY.into(),
@@ -3673,9 +3978,11 @@ mod tests {
             }];
             let wrap_width = char_width * 9. + padding;
 
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &[None], &style, Some(wrap_width), window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &[None], &style, Some(wrap_width), window, cx)
+                })
+                .unwrap();
 
             let lines = layout
                 .fragments
@@ -3744,10 +4051,12 @@ mod tests {
     #[test]
     fn a_wrapped_line_costs_what_is_on_it() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(10.)),
@@ -3756,9 +4065,11 @@ mod tests {
         let mut work = |chunks: usize| {
             let items = vec![marked_text(&CHUNK.repeat(chunks))];
             let before = LINE_WORK.with(|work| work.get());
-            let layout = window.update(|_, window, cx| {
-                layout_flow(&items, &[None], &style, Some(px(200.)), window, cx)
-            });
+            let layout = window
+                .update(&mut app, |_, window, cx| {
+                    layout_flow(&items, &[None], &style, Some(px(200.)), window, cx)
+                })
+                .unwrap();
             let mut rows = layout
                 .fragments
                 .iter()
@@ -3789,10 +4100,12 @@ mod tests {
     #[test]
     fn a_line_cut_short_for_the_wrapper_breaks_where_the_whole_rest_does() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Empty, IndentAdjustment, TestApp, font};
+        use gpui::{Empty, IndentAdjustment, TestAppContext, font};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         // A space then a final quote breaks only when a letter follows. The
         // quote ends at the first line's reach, so a cut there would hide
         // the letter that decides it.
@@ -3812,44 +4125,48 @@ mod tests {
             vec![Some(&*marks)],
             vec![Some(head), None, Some(tail)],
         ];
-        window.update(|_, window, _| {
-            let mut wrapper = window.text_system().line_wrapper(font(BODY), px(10.));
-            for (fixture, parts) in fixtures.iter().enumerate() {
-                // A break at each of the first 300 characters, past the first reach.
-                for width in (0..300).map(|n| px(2.5 + 5. * n as f32)) {
-                    let element = || WrapLineFragment::element(px(300.), 400);
-                    let parts = parts
-                        .iter()
-                        .map(|part| part.map_or_else(element, WrapLineFragment::text));
-                    let mut fragments = WrapFragments::new(parts.collect());
-                    let len = fragments.len;
-                    let mut start = 0;
-                    while start < len {
-                        fragments.start_line(start);
-                        let whole = wrapper
-                            .wrap_line(
-                                &fragments.fragments[fragments.ix..],
-                                width,
-                                IndentAdjustment::SameIndent,
-                            )
-                            .next()
-                            .map_or(len, |boundary| (start + boundary.ix).min(len));
-                        let end = fragments.next_wrap(&mut wrapper, width, start, len);
-                        assert_eq!(end, whole, "fixture {fixture} at {width:?} from {start}");
-                        start = end;
+        window
+            .update(&mut app, |_, window, _| {
+                let mut wrapper = window.text_system().line_wrapper(font(BODY), px(10.));
+                for (fixture, parts) in fixtures.iter().enumerate() {
+                    // A break at each of the first 300 characters, past the first reach.
+                    for width in (0..300).map(|n| px(2.5 + 5. * n as f32)) {
+                        let element = || WrapLineFragment::element(px(300.), 400);
+                        let parts = parts
+                            .iter()
+                            .map(|part| part.map_or_else(element, WrapLineFragment::text));
+                        let mut fragments = WrapFragments::new(parts.collect());
+                        let len = fragments.len;
+                        let mut start = 0;
+                        while start < len {
+                            fragments.start_line(start);
+                            let whole = wrapper
+                                .wrap_line(
+                                    &fragments.fragments[fragments.ix..],
+                                    width,
+                                    IndentAdjustment::SameIndent,
+                                )
+                                .next()
+                                .map_or(len, |boundary| (start + boundary.ix).min(len));
+                            let end = fragments.next_wrap(&mut wrapper, width, start, len);
+                            assert_eq!(end, whole, "fixture {fixture} at {width:?} from {start}");
+                            start = end;
+                        }
                     }
                 }
-            }
-        });
+            })
+            .unwrap();
     }
 
     #[test]
     fn inline_code_line_is_as_tall_as_a_plain_line_when_glyphs_overflow_it() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Empty, HighlightStyle, TestApp};
+        use gpui::{Empty, HighlightStyle, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(40.)),
@@ -3870,112 +4187,120 @@ mod tests {
         // The 40px glyphs are taller than the 30px line. A plain text line
         // keeps the line height and lets them overflow, so a line with
         // inline code must not grow to fit them.
-        window.update(|_, window, cx| {
-            let layout = layout_flow(&items, &[None], &style, None, window, cx);
-            assert_eq!(layout.size.height, window.pixel_snap(px(30.)));
-        });
+        window
+            .update(&mut app, |_, window, cx| {
+                let layout = layout_flow(&items, &[None], &style, None, window, cx);
+                assert_eq!(layout.size.height, window.pixel_snap(px(30.)));
+            })
+            .unwrap();
     }
 
     #[test]
     fn inline_code_style_keeps_equal_size_prose_separate_and_measures_its_box() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{Empty, HighlightStyle, TestApp, rems};
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        use gpui::{Empty, HighlightStyle, TestAppContext, rems};
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         for rem_size in [px(14.), px(28.)] {
-            window.update(|_, window, cx| {
-                window.set_rem_size(rem_size);
-                let text_style = TextStyle {
-                    font_family: BODY.into(),
-                    font_size: rem_size.into(),
-                    ..Default::default()
-                };
-                let code_style = StyleRefinement::default()
-                    .text_size(rems(1.))
-                    .px(rems(0.25))
-                    .py(rems(0.125))
-                    .bg(gpui::red())
-                    .border_1()
-                    .border_color(gpui::blue())
-                    .rounded(rems(0.25));
-                let highlight = InlineHighlight {
-                    font_family: Some(MONO.into()),
-                    font_size_scale: Some(0.875),
-                    code_style: Some(code_style.clone()),
-                    baseline_shift_em: None,
-                    style: HighlightStyle {
-                        background_color: Some(gpui::green()),
+            window
+                .update(&mut app, |_, window, cx| {
+                    window.set_rem_size(rem_size);
+                    let text_style = TextStyle {
+                        font_family: BODY.into(),
+                        font_size: rem_size.into(),
                         ..Default::default()
-                    },
-                };
-                let items = vec![MeasureItem::Text {
-                    text: "before code after".into(),
-                    links: Arc::default(),
-                    highlights: Arc::from([(7..11, highlight)]),
-                }];
-                let layout = layout_flow(&items, &[None], &text_style, None, window, cx);
-                assert_eq!(layout.fragments.len(), 3);
-                for fragment in &layout.fragments {
-                    let PositionedFragment::Text {
-                        text,
-                        size,
-                        font_size,
-                        code_background,
-                        ..
-                    } = fragment
-                    else {
-                        panic!("expected text");
                     };
-                    assert_eq!(*font_size, rem_size);
-                    if text.as_ref() == "code" {
-                        let code = code_background.as_ref().expect("code box");
-                        assert_eq!(code.style.background, code_style.background);
-                        assert_eq!(code.style.border_color, Some(gpui::blue()));
-                        assert_eq!(code.style.corner_radii, code_style.corner_radii);
-                        assert_eq!(code.bounds.size.width, size.width);
-                        assert_eq!(
-                            size.width,
-                            WideMonoTextSystem::width_of("code", MONO, rem_size)
-                                + rem_size * 0.5
-                                + px(2.)
-                        );
-                    } else {
-                        assert!(code_background.is_none());
-                        assert_eq!(
-                            size.width,
-                            WideMonoTextSystem::width_of(text, BODY, rem_size)
-                        );
+                    let code_style = StyleRefinement::default()
+                        .text_size(rems(1.))
+                        .px(rems(0.25))
+                        .py(rems(0.125))
+                        .bg(gpui::red())
+                        .border_1()
+                        .border_color(gpui::blue())
+                        .rounded(rems(0.25));
+                    let highlight = InlineHighlight {
+                        font_family: Some(MONO.into()),
+                        font_size_scale: Some(0.875),
+                        code_style: Some(code_style.clone()),
+                        baseline_shift_em: None,
+                        style: HighlightStyle {
+                            background_color: Some(gpui::green()),
+                            ..Default::default()
+                        },
+                    };
+                    let items = vec![MeasureItem::Text {
+                        text: "before code after".into(),
+                        links: Arc::default(),
+                        highlights: Arc::from([(7..11, highlight)]),
+                    }];
+                    let layout = layout_flow(&items, &[None], &text_style, None, window, cx);
+                    assert_eq!(layout.fragments.len(), 3);
+                    for fragment in &layout.fragments {
+                        let PositionedFragment::Text {
+                            text,
+                            size,
+                            font_size,
+                            code_background,
+                            ..
+                        } = fragment
+                        else {
+                            panic!("expected text");
+                        };
+                        assert_eq!(*font_size, rem_size);
+                        if text.as_ref() == "code" {
+                            let code = code_background.as_ref().expect("code box");
+                            assert_eq!(code.style.background, code_style.background);
+                            assert_eq!(code.style.border_color, Some(gpui::blue()));
+                            assert_eq!(code.style.corner_radii, code_style.corner_radii);
+                            assert_eq!(code.bounds.size.width, size.width);
+                            assert_eq!(
+                                size.width,
+                                WideMonoTextSystem::width_of("code", MONO, rem_size)
+                                    + rem_size * 0.5
+                                    + px(2.)
+                            );
+                        } else {
+                            assert!(code_background.is_none());
+                            assert_eq!(
+                                size.width,
+                                WideMonoTextSystem::width_of(text, BODY, rem_size)
+                            );
+                        }
                     }
-                }
-                // The same insets must be included by wrapping, not just drawing.
-                let wrap_width = WideMonoTextSystem::width_of("before ", BODY, rem_size)
-                    + WideMonoTextSystem::width_of("code", MONO, rem_size)
-                    + rem_size * 0.5
-                    + px(1.);
-                let wrapped =
-                    layout_flow(&items, &[None], &text_style, Some(wrap_width), window, cx);
-                assert!(wrapped.size.height > layout.size.height);
-                assert!(wrapped.size.width <= wrap_width);
-                let reconstructed = wrapped
-                    .fragments
-                    .iter()
-                    .filter_map(|fragment| match fragment {
-                        PositionedFragment::Text { text, .. } => Some(text.as_ref()),
-                        _ => None,
-                    })
-                    .collect::<String>();
-                assert_eq!(reconstructed, "before code after");
-            });
+                    // The same insets must be included by wrapping, not just drawing.
+                    let wrap_width = WideMonoTextSystem::width_of("before ", BODY, rem_size)
+                        + WideMonoTextSystem::width_of("code", MONO, rem_size)
+                        + rem_size * 0.5
+                        + px(1.);
+                    let wrapped =
+                        layout_flow(&items, &[None], &text_style, Some(wrap_width), window, cx);
+                    assert!(wrapped.size.height > layout.size.height);
+                    assert!(wrapped.size.width <= wrap_width);
+                    let reconstructed = wrapped
+                        .fragments
+                        .iter()
+                        .filter_map(|fragment| match fragment {
+                            PositionedFragment::Text { text, .. } => Some(text.as_ref()),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    assert_eq!(reconstructed, "before code after");
+                })
+                .unwrap();
         }
     }
 
     #[test]
     fn inline_code_size_is_relative_and_uses_the_native_body_baseline() {
         use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{Empty, HighlightStyle, TestApp};
+        use gpui::{Empty, HighlightStyle, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         // These are the 16px body size and the example-markdown preview's
         // 1.25x/1.5x inherited text-size zooms.
         for body_size in [16., 20., 24.] {
@@ -3995,56 +4320,57 @@ mod tests {
                     ),
                 )]),
             }];
-            window.update(|_, window, cx| {
-                let layout = layout_flow(&items, &[None], &style, None, window, cx);
-                let text_fragments = layout
-                    .fragments
-                    .iter()
-                    .filter_map(|fragment| match fragment {
-                        PositionedFragment::Text {
-                            text,
-                            font_size,
-                            origin,
-                            size,
-                            ..
-                        } => Some((text.as_ref(), *font_size, origin.y, *size)),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(text_fragments.len(), 3);
-                assert_eq!(text_fragments[0].1, px(body_size));
-                assert_eq!(text_fragments[1].0, "code");
-                assert_eq!(text_fragments[1].1, px(body_size * 0.875));
-                // The code run's box stays inside the line, so whatever it
-                // paints over its box cannot reach a neighboring line.
-                assert!(text_fragments[1].2 >= Pixels::ZERO);
-                assert!(text_fragments[1].2 + text_fragments[1].3.height <= layout.size.height);
-                assert_eq!(
-                    text_fragments[1].3.width,
-                    WideMonoTextSystem::width_of("code", MONO, px(body_size * 0.875))
-                        + px(INLINE_CODE_PADDING * 2.)
-                );
+            window
+                .update(&mut app, |_, window, cx| {
+                    let layout = layout_flow(&items, &[None], &style, None, window, cx);
+                    let text_fragments = layout
+                        .fragments
+                        .iter()
+                        .filter_map(|fragment| match fragment {
+                            PositionedFragment::Text {
+                                text,
+                                font_size,
+                                origin,
+                                size,
+                                ..
+                            } => Some((text.as_ref(), *font_size, origin.y, *size)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(text_fragments.len(), 3);
+                    assert_eq!(text_fragments[0].1, px(body_size));
+                    assert_eq!(text_fragments[1].0, "code");
+                    assert_eq!(text_fragments[1].1, px(body_size * 0.875));
+                    // The code run's box stays inside the line, so whatever it
+                    // paints over its box cannot reach a neighboring line.
+                    assert!(text_fragments[1].2 >= Pixels::ZERO);
+                    assert!(text_fragments[1].2 + text_fragments[1].3.height <= layout.size.height);
+                    assert_eq!(
+                        text_fragments[1].3.width,
+                        WideMonoTextSystem::width_of("code", MONO, px(body_size * 0.875))
+                            + px(INLINE_CODE_PADDING * 2.)
+                    );
 
-                // GPUI paints shaped lines with positive `LineLayout::descent`.
-                // Derive the ordinary body glyph baseline directly from that
-                // native-compatible shaped line, rather than `baseline_offset`,
-                // whose FontMetrics descent is intentionally signed.
-                let body_runs = text_runs(1, &style, &[]);
-                let body_line = shape_line("a".into(), px(body_size), &body_runs, window);
-                let body_line_height = plain_line_height(&style, window.rem_size(), window);
-                let plain_body_baseline = (body_line_height - body_line.ascent - body_line.descent)
-                    / 2.
-                    + body_line.ascent;
-                // The smaller code run fits inside the body line, so the
-                // line must be exactly as tall as a plain one.
-                assert_eq!(
-                    layout.size.height, body_line_height,
-                    "{body_size}px line height"
-                );
-                let mut painted_glyph_baseline =
-                    |fragment: &(&str, Pixels, Pixels, Size<Pixels>)| {
-                        let runs = if fragment.0 == "code" {
-                            text_runs(
+                    // GPUI paints shaped lines with positive `LineLayout::descent`.
+                    // Derive the ordinary body glyph baseline directly from that
+                    // native-compatible shaped line, rather than `baseline_offset`,
+                    // whose FontMetrics descent is intentionally signed.
+                    let body_runs = text_runs(1, &style, &[]);
+                    let body_line = shape_line("a".into(), px(body_size), &body_runs, window);
+                    let body_line_height = plain_line_height(&style, window.rem_size(), window);
+                    let plain_body_baseline =
+                        (body_line_height - body_line.ascent - body_line.descent) / 2.
+                            + body_line.ascent;
+                    // The smaller code run fits inside the body line, so the
+                    // line must be exactly as tall as a plain one.
+                    assert_eq!(
+                        layout.size.height, body_line_height,
+                        "{body_size}px line height"
+                    );
+                    let mut painted_glyph_baseline =
+                        |fragment: &(&str, Pixels, Pixels, Size<Pixels>)| {
+                            let runs = if fragment.0 == "code" {
+                                text_runs(
                                 fragment.0.len(),
                                 &style,
                                 &[(
@@ -4055,35 +4381,36 @@ mod tests {
                                     ),
                                 )],
                             )
-                        } else {
-                            text_runs(fragment.0.len(), &style, &[])
+                            } else {
+                                text_runs(fragment.0.len(), &style, &[])
+                            };
+                            let shaped = shape_line(fragment.0.into(), fragment.1, &runs, window);
+                            fragment.2
+                                + (fragment.3.height - shaped.ascent - shaped.descent) / 2.
+                                + shaped.ascent
                         };
-                        let shaped = shape_line(fragment.0.into(), fragment.1, &runs, window);
-                        fragment.2
-                            + (fragment.3.height - shaped.ascent - shaped.descent) / 2.
-                            + shaped.ascent
-                    };
 
-                // `origin` is passed unchanged to Inline::paint_origin, so this
-                // checks the first body glyph's painted row position, not only
-                // the enclosing paragraph height. It must agree with a normal
-                // body line and with the adjacent inline-code glyph baseline.
-                assert_eq!(
-                    text_fragments[0].2,
-                    Pixels::ZERO,
-                    "{body_size}px body origin"
-                );
-                assert_eq!(
-                    painted_glyph_baseline(&text_fragments[0]),
-                    plain_body_baseline,
-                    "{body_size}px body glyph baseline"
-                );
-                assert_eq!(
-                    painted_glyph_baseline(&text_fragments[1]),
-                    plain_body_baseline,
-                    "{body_size}px code glyph baseline"
-                );
-            });
+                    // `origin` is passed unchanged to Inline::paint_origin, so this
+                    // checks the first body glyph's painted row position, not only
+                    // the enclosing paragraph height. It must agree with a normal
+                    // body line and with the adjacent inline-code glyph baseline.
+                    assert_eq!(
+                        text_fragments[0].2,
+                        Pixels::ZERO,
+                        "{body_size}px body origin"
+                    );
+                    assert_eq!(
+                        painted_glyph_baseline(&text_fragments[0]),
+                        plain_body_baseline,
+                        "{body_size}px body glyph baseline"
+                    );
+                    assert_eq!(
+                        painted_glyph_baseline(&text_fragments[1]),
+                        plain_body_baseline,
+                        "{body_size}px code glyph baseline"
+                    );
+                })
+                .unwrap();
         }
     }
 
@@ -4091,7 +4418,7 @@ mod tests {
     fn superscript_and_subscript_layout_relative_to_body_baseline() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
         use super::super::node::{NodeContext, TextMark, mark_highlight};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
         fn painted_glyph_baseline(
             window: &mut Window,
@@ -4115,8 +4442,10 @@ mod tests {
             (baseline, top, bottom)
         }
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let node_cx = NodeContext::default();
         for body_size in [16., 20., 24.] {
             let style = TextStyle {
@@ -4129,77 +4458,79 @@ mod tests {
                 ("H2O", 1..2, TextMark::default().subscript(), false),
             ];
             for (text, script_range, mark, above) in cases {
-                window.update(|_, window, cx| {
-                    let highlight = mark_highlight(&mark, &node_cx, cx);
-                    let items = vec![MeasureItem::Text {
-                        text: text.into(),
-                        links: Arc::default(),
-                        highlights: Arc::from([(script_range.clone(), highlight.clone())]),
-                    }];
-                    let layout = layout_flow(&items, &[None], &style, None, window, cx);
-                    let body_line_height = plain_line_height(&style, window.rem_size(), window);
-                    assert_eq!(layout.size.height, body_line_height);
-                    let body_runs = text_runs(1, &style, &[]);
-                    let body_line = shape_line("m".into(), px(body_size), &body_runs, window);
-                    let plain_body_baseline =
-                        (body_line_height - body_line.ascent - body_line.descent) / 2.
-                            + body_line.ascent;
-                    let script_highlight = Some(&highlight);
-                    let fragments: Vec<_> = layout
-                        .fragments
-                        .iter()
-                        .filter_map(|fragment| match fragment {
-                            PositionedFragment::Text {
-                                text,
-                                font_size,
-                                origin,
-                                size,
-                                ..
-                            } => Some((text.to_string(), *font_size, origin.y, *size)),
-                            _ => None,
-                        })
-                        .collect();
-                    let body = fragments
-                        .iter()
-                        .find(|(t, size, _, _)| *size == px(body_size) && t.as_str() != "2")
-                        .expect("body fragment");
-                    let script = fragments
-                        .iter()
-                        .find(|(t, size, _, _)| t == "2" && *size < px(body_size))
-                        .expect("script fragment");
-                    assert!(script.1 < body.1, "{text}: script font smaller than body");
-                    let (body_baseline, body_top, body_bottom) = painted_glyph_baseline(
-                        window, &style, &body.0, body.1, body.2, body.3, None,
-                    );
-                    let (script_baseline, script_top, script_bottom) = painted_glyph_baseline(
-                        window,
-                        &style,
-                        &script.0,
-                        script.1,
-                        script.2,
-                        script.3,
-                        script_highlight,
-                    );
-                    assert!(script_top >= Pixels::ZERO, "{text}: glyph top inside line");
-                    assert!(
-                        script_bottom <= layout.size.height,
-                        "{text}: glyph bottom inside line"
-                    );
-                    assert!(body_top >= Pixels::ZERO);
-                    assert!(body_bottom <= layout.size.height);
-                    if above {
-                        assert!(
-                            body_baseline > script_baseline,
-                            "{text} {body_size}px: superscript must sit above body baseline"
+                window
+                    .update(&mut app, |_, window, cx| {
+                        let highlight = mark_highlight(&mark, &node_cx, cx);
+                        let items = vec![MeasureItem::Text {
+                            text: text.into(),
+                            links: Arc::default(),
+                            highlights: Arc::from([(script_range.clone(), highlight.clone())]),
+                        }];
+                        let layout = layout_flow(&items, &[None], &style, None, window, cx);
+                        let body_line_height = plain_line_height(&style, window.rem_size(), window);
+                        assert_eq!(layout.size.height, body_line_height);
+                        let body_runs = text_runs(1, &style, &[]);
+                        let body_line = shape_line("m".into(), px(body_size), &body_runs, window);
+                        let plain_body_baseline =
+                            (body_line_height - body_line.ascent - body_line.descent) / 2.
+                                + body_line.ascent;
+                        let script_highlight = Some(&highlight);
+                        let fragments: Vec<_> = layout
+                            .fragments
+                            .iter()
+                            .filter_map(|fragment| match fragment {
+                                PositionedFragment::Text {
+                                    text,
+                                    font_size,
+                                    origin,
+                                    size,
+                                    ..
+                                } => Some((text.to_string(), *font_size, origin.y, *size)),
+                                _ => None,
+                            })
+                            .collect();
+                        let body = fragments
+                            .iter()
+                            .find(|(t, size, _, _)| *size == px(body_size) && t.as_str() != "2")
+                            .expect("body fragment");
+                        let script = fragments
+                            .iter()
+                            .find(|(t, size, _, _)| t == "2" && *size < px(body_size))
+                            .expect("script fragment");
+                        assert!(script.1 < body.1, "{text}: script font smaller than body");
+                        let (body_baseline, body_top, body_bottom) = painted_glyph_baseline(
+                            window, &style, &body.0, body.1, body.2, body.3, None,
                         );
-                    } else {
-                        assert!(
-                            script_baseline > body_baseline,
-                            "{text} {body_size}px: subscript must sit below body baseline"
+                        let (script_baseline, script_top, script_bottom) = painted_glyph_baseline(
+                            window,
+                            &style,
+                            &script.0,
+                            script.1,
+                            script.2,
+                            script.3,
+                            script_highlight,
                         );
-                    }
-                    assert_eq!(body_baseline, plain_body_baseline, "body on line baseline");
-                });
+                        assert!(script_top >= Pixels::ZERO, "{text}: glyph top inside line");
+                        assert!(
+                            script_bottom <= layout.size.height,
+                            "{text}: glyph bottom inside line"
+                        );
+                        assert!(body_top >= Pixels::ZERO);
+                        assert!(body_bottom <= layout.size.height);
+                        if above {
+                            assert!(
+                                body_baseline > script_baseline,
+                                "{text} {body_size}px: superscript must sit above body baseline"
+                            );
+                        } else {
+                            assert!(
+                                script_baseline > body_baseline,
+                                "{text} {body_size}px: subscript must sit below body baseline"
+                            );
+                        }
+                        assert_eq!(body_baseline, plain_body_baseline, "body on line baseline");
+                    })
+                    .unwrap();
             }
         }
     }
@@ -4208,55 +4539,59 @@ mod tests {
     fn adjacent_superscript_and_subscript_shift_in_opposite_directions() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
         use super::super::node::{NodeContext, TextMark, mark_highlight};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let node_cx = NodeContext::default();
-        window.update(|_, window, cx| {
-            let style = TextStyle {
-                font_family: BODY.into(),
-                font_size: AbsoluteLength::Pixels(px(16.)),
-                ..Default::default()
-            };
-            let sup = mark_highlight(&TextMark::default().superscript(), &node_cx, cx);
-            let sub = mark_highlight(&TextMark::default().subscript(), &node_cx, cx);
-            let items = vec![MeasureItem::Text {
-                text: "xab".into(),
-                links: Arc::default(),
-                highlights: Arc::from([(1..2, sup), (2..3, sub)]),
-            }];
-            let layout = layout_flow(&items, &[None], &style, None, window, cx);
-            let y = |ch: char| {
-                layout
-                    .fragments
-                    .iter()
-                    .find_map(|fragment| match fragment {
-                        PositionedFragment::Text { text, origin, .. }
-                            if text.as_ref() == &ch.to_string() =>
-                        {
-                            Some(origin.y)
-                        }
-                        _ => None,
-                    })
-                    .expect("fragment")
-            };
-            let body_y = y('x');
-            let super_y = y('a');
-            let sub_y = y('b');
-            assert!(
-                super_y < body_y,
-                "superscript above body: body={body_y:?} super={super_y:?}"
-            );
-            assert!(
-                sub_y > body_y,
-                "subscript below body: body={body_y:?} sub={sub_y:?}"
-            );
-            assert!(
-                super_y < sub_y,
-                "superscript above subscript on one line: super={super_y:?} sub={sub_y:?}"
-            );
-        });
+        window
+            .update(&mut app, |_, window, cx| {
+                let style = TextStyle {
+                    font_family: BODY.into(),
+                    font_size: AbsoluteLength::Pixels(px(16.)),
+                    ..Default::default()
+                };
+                let sup = mark_highlight(&TextMark::default().superscript(), &node_cx, cx);
+                let sub = mark_highlight(&TextMark::default().subscript(), &node_cx, cx);
+                let items = vec![MeasureItem::Text {
+                    text: "xab".into(),
+                    links: Arc::default(),
+                    highlights: Arc::from([(1..2, sup), (2..3, sub)]),
+                }];
+                let layout = layout_flow(&items, &[None], &style, None, window, cx);
+                let y = |ch: char| {
+                    layout
+                        .fragments
+                        .iter()
+                        .find_map(|fragment| match fragment {
+                            PositionedFragment::Text { text, origin, .. }
+                                if text.as_ref() == &ch.to_string() =>
+                            {
+                                Some(origin.y)
+                            }
+                            _ => None,
+                        })
+                        .expect("fragment")
+                };
+                let body_y = y('x');
+                let super_y = y('a');
+                let sub_y = y('b');
+                assert!(
+                    super_y < body_y,
+                    "superscript above body: body={body_y:?} super={super_y:?}"
+                );
+                assert!(
+                    sub_y > body_y,
+                    "subscript below body: body={body_y:?} sub={sub_y:?}"
+                );
+                assert!(
+                    super_y < sub_y,
+                    "superscript above subscript on one line: super={super_y:?} sub={sub_y:?}"
+                );
+            })
+            .unwrap();
     }
 
     /// A superscript that wraps, or that is itself wrapped, stays above the
@@ -4266,7 +4601,7 @@ mod tests {
     fn wrapped_superscript_stays_above_each_lines_body_baseline() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
         use super::super::node::{NodeContext, TextMark, mark_highlight};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
         fn glyph_baseline(
             window: &mut Window,
@@ -4286,8 +4621,10 @@ mod tests {
             origin_y + (box_size.height - shaped.ascent - shaped.descent) / 2. + shaped.ascent
         }
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let node_cx = NodeContext::default();
         let font_size = px(16.);
         let style = TextStyle {
@@ -4295,7 +4632,7 @@ mod tests {
             font_size: AbsoluteLength::Pixels(font_size),
             ..Default::default()
         };
-        window.update(|_, window, cx| {
+        window.update(&mut app, |_, window, cx| {
             let superscript = mark_highlight(&TextMark::default().superscript(), &node_cx, cx);
             let body_line_height = plain_line_height(&style, window.rem_size(), window);
             let body_line = shape_line(
@@ -4389,16 +4726,18 @@ mod tests {
             );
             // The break is inside the superscript, after "aaa ".
             check("xaaa bbb", 1..8, "xaaa ", &["xaaa ", "bbb"], 2);
-        });
+        }).unwrap();
     }
 
     #[test]
     fn hanging_punctuation_does_not_split_inline_code_element_or_panic_on_cjk() {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
         let style = TextStyle {
             font_family: BODY.into(),
             font_size: AbsoluteLength::Pixels(px(10.)),
@@ -4406,9 +4745,11 @@ mod tests {
         };
         let source = "prefixword_long `. bar_code`与))))))))";
         let items = vec![marked_text(source)];
-        let layout = window.update(|_, window, cx| {
-            layout_flow(&items, &[None], &style, Some(px(100.)), window, cx)
-        });
+        let layout = window
+            .update(&mut app, |_, window, cx| {
+                layout_flow(&items, &[None], &style, Some(px(100.)), window, cx)
+            })
+            .unwrap();
         let reconstructed: String = layout
             .fragments
             .iter()

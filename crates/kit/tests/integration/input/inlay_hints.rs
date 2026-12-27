@@ -101,7 +101,7 @@ impl Fixture {
         .unwrap();
         // Let the provider's debounced request run, and lay out its answer.
         fixture.settle(cx);
-        cx.background_executor
+        cx.background_executor()
             .advance_clock(Duration::from_millis(100));
         fixture.settle(cx);
         fixture
@@ -257,14 +257,20 @@ fn selecting_across_hints_selects_and_copies_only_the_text(cx: &mut TestAppConte
     );
     fixture.press("secondary-c", cx);
     assert_eq!(
-        cx.read_from_clipboard().unwrap().text().as_deref(),
+        cx.update(|cx| cx.read_from_clipboard())
+            .unwrap()
+            .text()
+            .as_deref(),
         Some(&TEXT[selected.clone()])
     );
 
     fixture.press("secondary-a", cx);
     fixture.press("secondary-c", cx);
     assert_eq!(
-        cx.read_from_clipboard().unwrap().text().as_deref(),
+        cx.update(|cx| cx.read_from_clipboard())
+            .unwrap()
+            .text()
+            .as_deref(),
         Some(TEXT)
     );
 
@@ -419,4 +425,30 @@ fn wrapped_rows_line_up_with_the_text_not_a_hint_before_it(cx: &mut TestAppConte
         second_row_x(&plain, cx),
         "second row",
     );
+}
+
+#[gpui_kit::test]
+fn an_edit_drops_the_answer_of_a_removed_provider(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, "abcd", vec![hint(3, ": x", InlayHintKind::TYPE)], false);
+    fixture.select(4..4, cx);
+    fixture.input("e", cx);
+    // The provider goes away before it is asked, and the next edit has nobody to ask.
+    fixture
+        .state
+        .update(cx, |state, _| state.lsp_mut().inlay_hint_provider = None);
+    fixture.press("secondary-a", cx);
+    fixture.input("ééé", cx);
+    // Its answer would now be in the middle of a character.
+    cx.background_executor()
+        .advance_clock(Duration::from_millis(100));
+    fixture.settle(cx);
+
+    let plain = Fixture::new(cx, "ééé", Vec::new(), false);
+    let end = |fixture: &Fixture, cx: &mut TestAppContext| {
+        fixture.select(6..6, cx);
+        fixture
+            .state
+            .read_with(cx, |state, _| state.cursor_layout().unwrap().0.left())
+    };
+    assert_close(end(&fixture, cx), end(&plain, cx), "end of the text");
 }

@@ -928,7 +928,7 @@ mod tests {
         let item_sizes = Rc::new(vec![item_size; 20]);
         let scroll_handle = VirtualListScrollHandle::new();
         let visible_ranges = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let item_sizes = item_sizes.clone();
             let scroll_handle = scroll_handle.clone();
             let visible_ranges = visible_ranges.clone();
@@ -939,6 +939,7 @@ mod tests {
                 visible_ranges,
             }
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let initial_range = visible_ranges.borrow().last().cloned().unwrap();
@@ -1008,7 +1009,7 @@ mod tests {
         let scroll_handle = VirtualListScrollHandle::new();
         // Before the first frame the handle has not seen any items yet.
         scroll_handle.scroll_to_bottom();
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let visible_ranges = visible_ranges.clone();
             let scroll_handle = scroll_handle.clone();
             move |_, _| VirtualListHarness {
@@ -1018,6 +1019,7 @@ mod tests {
                 visible_ranges,
             }
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let range = visible_ranges.borrow().last().cloned().unwrap();
@@ -1110,7 +1112,8 @@ mod tests {
 
     #[gpui::test]
     fn fractional_item_sizes_are_snapped_to_device_pixels(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| FractionalHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| FractionalHarness);
+        let cx = &mut cx;
         for scale_factor in [2., 1.5] {
             cx.simulate_scale_factor_change(scale_factor);
             let expected = cx.update(|window, cx| {
@@ -1128,10 +1131,11 @@ mod tests {
 
     #[gpui::test]
     fn changing_the_gap_moves_the_items(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| GeometryHarness {
+        let (view, mut cx) = cx.add_window_view(|_, _| GeometryHarness {
             axis: Axis::Vertical,
             gap: px(0.),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(second_item_offset(cx), point(px(0.), px(10.)));
 
@@ -1147,10 +1151,11 @@ mod tests {
 
     #[gpui::test]
     fn changing_the_axis_moves_the_items(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| GeometryHarness {
+        let (view, mut cx) = cx.add_window_view(|_, _| GeometryHarness {
             axis: Axis::Vertical,
             gap: px(0.),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(second_item_offset(cx), point(px(0.), px(10.)));
 
@@ -1198,13 +1203,14 @@ mod tests {
     #[gpui::test]
     fn scroll_to_item_aligns_the_item_not_the_gap_after_it(cx: &mut TestAppContext) {
         let scroll_handle = VirtualListScrollHandle::new();
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             move |_, _| GapHarness {
                 gap: px(20.),
                 scroll_handle,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // Bottom puts the item bottom edge on the viewport bottom, not the
@@ -1261,7 +1267,8 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| InferHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| InferHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         // The list is as tall as its items, not as wide as itself.
         assert_eq!(cx.debug_bounds("after-list").unwrap().top(), px(10.));
@@ -1270,7 +1277,7 @@ mod tests {
     #[gpui::test]
     fn empty_list_draws_without_requesting_items(cx: &mut TestAppContext) {
         let visible_ranges = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let visible_ranges = visible_ranges.clone();
             move |_, _| VirtualListHarness {
                 axis: Axis::Vertical,
@@ -1279,6 +1286,7 @@ mod tests {
                 visible_ranges,
             }
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visible_ranges.borrow().is_empty());
@@ -1348,7 +1356,7 @@ mod tests {
     ) -> (ScrollHandle, VirtualListScrollHandle) {
         let page = ScrollHandle::new();
         let list = VirtualListScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let (page, list) = (page.clone(), list.clone());
             move |_, _| PageHarness {
                 page,
@@ -1358,6 +1366,7 @@ mod tests {
                 fills_page,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_event(gpui::ScrollEvent {
             position: point(px(50.), px(150.)),
@@ -1379,7 +1388,7 @@ mod tests {
     fn the_wheel_at_the_list_end_scrolls_the_page(cx: &mut TestAppContext) {
         let page = ScrollHandle::new();
         let list = VirtualListScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let (page, list) = (page.clone(), list.clone());
             move |_, _| PageHarness {
                 page,
@@ -1389,6 +1398,7 @@ mod tests {
                 fills_page: false,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let end = -list.max_offset().y;
         list.set_offset(point(px(0.), end));
@@ -1407,7 +1417,7 @@ mod tests {
     fn a_trackpad_past_a_bouncing_list_edge_still_moves_something(cx: &mut TestAppContext) {
         let page = ScrollHandle::new();
         let list = VirtualListScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let (page, list) = (page.clone(), list.clone());
             move |_, _| PageHarness {
                 page,
@@ -1417,6 +1427,7 @@ mod tests {
                 fills_page: false,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let list_origin = list.bounds().origin.y;
         let page_origin = page.bounds().origin.y;

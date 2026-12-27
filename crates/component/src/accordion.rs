@@ -2,13 +2,13 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder as _,
-    rems,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    percentage, prelude::FluentBuilder as _, rems,
 };
 
 use crate::{
     ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt as _, h_flex,
-    styled::{focus_ring_inside, is_focus_visible},
+    styled::{DISABLED_OPACITY, focus_ring_inside, is_focus_visible},
 };
 use gpui_base::LogicalStyledExt as _;
 use gpui_base::{
@@ -176,6 +176,8 @@ pub struct AccordionItem {
     content_style: StyleRefinement,
     icon: Option<Icon>,
     title: AnyElement,
+    accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     children: Vec<AnyElement>,
     open: bool,
     size: Size,
@@ -195,6 +197,8 @@ impl AccordionItem {
             content_style: StyleRefinement::default(),
             icon: None,
             title: SharedString::default().into_any_element(),
+            accessibility_label: None,
+            accessibility_id: None,
             children: Vec::new(),
             open: false,
             disabled: false,
@@ -212,6 +216,21 @@ impl AccordionItem {
     /// Set the title for the accordion item.
     pub fn title(mut self, title: impl IntoElement) -> Self {
         self.title = title.into_any_element();
+        self
+    }
+
+    /// Sets the name accessibility clients announce for the item's header button.
+    ///
+    /// The title can be any element, so the header takes no name from it; set
+    /// this to the title's text, or a fuller name, on every item.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -312,6 +331,10 @@ impl RenderOnce for AccordionItem {
         let trigger = AccordionTrigger::new(("trigger", self.index))
             .open(self.open)
             .disabled(self.disabled)
+            .when_some(self.accessibility_label, |this, label| {
+                this.aria_label(label)
+            })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // Keep a focused trigger in the dispatch tree when it becomes
             // disabled, so Tab can still leave it in either direction.
             .when(!self.disabled || focus_handle.is_focused(window), |this| {
@@ -329,6 +352,7 @@ impl RenderOnce for AccordionItem {
                 _ => this.py_2().px_3(),
             })
             .when(self.open, |this| this.text_color(cx.theme().foreground))
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.title_style)
             .child(
                 h_flex()
@@ -345,17 +369,17 @@ impl RenderOnce for AccordionItem {
                     })
                     .child(self.title),
             )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .xsmall()
+                    .flex_none()
+                    .text_color(cx.theme().muted_foreground)
+                    .rotate(percentage(if self.open { 0.5 } else { 0. })),
+            )
             .when(!self.disabled, |this| {
                 this.when_some(self.hover_style, |this, hover_style| {
                     this.hover(move |this| this.refine_style(&hover_style))
                 })
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .xsmall()
-                        .flex_none()
-                        .text_color(cx.theme().muted_foreground)
-                        .rotate(percentage(if self.open { 0.5 } else { 0. })),
-                )
                 .when_some(self.on_toggle_click, |this, on_toggle_click| {
                     this.on_change(move |open, _, window, cx| {
                         on_toggle_click(&open, window, cx);
@@ -426,6 +450,7 @@ impl RenderOnce for AccordionItem {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use gpui::{Context, Render, TestAppContext, div, px};
@@ -457,7 +482,8 @@ mod tests {
     #[gpui::test]
     fn expanded_panel_keeps_content_between_its_header_and_the_next_item(cx: &mut TestAppContext) {
         cx.update(crate::theme::init);
-        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness);
+        let cx = &mut cx;
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         let first = cx.debug_bounds("first-title").unwrap();
@@ -491,7 +517,8 @@ mod tests {
     #[gpui::test]
     fn settled_closed_panel_unmounts_its_content(cx: &mut TestAppContext) {
         cx.update(crate::theme::init);
-        let (view, cx) = cx.add_window_view(|_, _| Toggle(false));
+        let (view, mut cx) = cx.add_window_view(|_, _| Toggle(false));
+        let cx = &mut cx;
         assert_eq!(content_height(cx), None);
 
         view.update(cx, |view, cx| {
@@ -556,10 +583,11 @@ mod tests {
     fn reopening_an_unmounted_panel_starts_collapsed(cx: &mut TestAppContext) {
         cx.update(crate::theme::init);
         let next_y = Rc::new(RefCell::new(Vec::new()));
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let next_y = next_y.clone();
             move |_, _| Reopen { open: true, next_y }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| crate::test_redraw(window, cx));
         let open = *next_y.borrow().last().unwrap();
 
@@ -614,10 +642,10 @@ mod tests {
     fn keyboard_harness(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (Rc<RefCell<Vec<usize>>>, &mut gpui::VisualTestContext) {
+    ) -> (Rc<RefCell<Vec<usize>>>, gpui::VisualTestContext) {
         cx.update(crate::theme::init);
         let toggled = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let toggled = toggled.clone();
             move |_, _| KeyboardHarness { disabled, toggled }
         });
@@ -642,7 +670,8 @@ mod tests {
     /// Enter or Space then toggles it exactly like a click.
     #[gpui::test]
     fn a_header_is_a_keyboard_focus_stop_and_toggles(cx: &mut TestAppContext) {
-        let (toggled, cx) = keyboard_harness(cx, false);
+        let (toggled, mut cx) = keyboard_harness(cx, false);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| {
@@ -660,7 +689,8 @@ mod tests {
     /// A disabled item's header is skipped by Tab and stays inert.
     #[gpui::test]
     fn a_disabled_header_is_not_a_keyboard_focus_stop(cx: &mut TestAppContext) {
-        let (toggled, cx) = keyboard_harness(cx, true);
+        let (toggled, mut cx) = keyboard_harness(cx, true);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| assert!(window.focused(cx).is_none()));
@@ -673,7 +703,8 @@ mod tests {
     /// draws no ring.
     #[gpui::test]
     fn a_keyboard_focused_header_shows_a_focus_ring(cx: &mut TestAppContext) {
-        let (_, cx) = keyboard_harness(cx, false);
+        let (_, mut cx) = keyboard_harness(cx, false);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -718,10 +749,11 @@ mod tests {
     fn a_closed_panel_with_reduced_motion_is_not_in_tab_order(cx: &mut TestAppContext) {
         cx.update(crate::theme::init);
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (view, cx) = cx.add_window_view(|_, cx| ReducedMotionHarness {
+        let (view, mut cx) = cx.add_window_view(|_, cx| ReducedMotionHarness {
             open: false,
             inner: cx.focus_handle(),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| crate::test_redraw(window, cx));
         let inner = view.read_with(cx, |view, _| view.inner.clone());
 
@@ -768,7 +800,8 @@ mod tests {
     /// of the item, so every edge of it is painted.
     #[gpui::test]
     fn a_keyboard_focused_header_paints_its_whole_focus_ring(cx: &mut TestAppContext) {
-        let (_, cx) = keyboard_harness(cx, false);
+        let (_, mut cx) = keyboard_harness(cx, false);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.focus_next(cx));
         cx.simulate_keystrokes("down");
@@ -821,5 +854,39 @@ mod tests {
             "the focus ring ({left},{top})-({right},{bottom}) is clipped to \
              ({clip_left},{clip_top})-({clip_right},{clip_bottom})"
         );
+    }
+
+    struct NamedHarness;
+
+    impl Render for NamedHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new("accordion-named")
+                .item(|item| {
+                    item.title(div().child("Security"))
+                        .accessibility_label("Security")
+                        .accessibility_id("settings.security")
+                })
+                .item(|item| item.title(div().child("SSH tunnel")))
+        }
+    }
+
+    #[gpui::test]
+    fn accessibility_label_names_the_header_button(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, mut cx) = cx.add_window_view(|_, _| NamedHarness);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let mut buttons: Vec<_> = gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui::Role::Button))
+                .collect();
+            // Snapshots come in hash map order; sort them into the order on screen.
+            buttons.sort_by_key(|node| node.bounds().origin.y);
+            assert_eq!(buttons.len(), 2, "one header button per item");
+            assert_eq!(buttons[0].label(), Some("Security"));
+            assert_eq!(buttons[0].author_id(), Some("settings.security"));
+            assert_eq!(buttons[1].label(), None);
+        });
     }
 }

@@ -11,7 +11,10 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt,
-    styled::{FocusLine, FocusRingLayer, focus_style_in, is_focus_visible},
+    styled::{
+        DISABLED_OPACITY, FocusLine, FocusRingLayer, disabled_on_fill, focus_style_in,
+        is_focus_visible,
+    },
     tooltip::ComponentTooltip,
 };
 
@@ -189,6 +192,14 @@ impl RenderOnce for Toggle {
         let rounding = cx.theme().radius;
         let pressed_background = cx.theme().tokens.accent;
         let pressed_foreground = cx.theme().accent_foreground;
+        let disabled_background = pressed_background.background.opacity(DISABLED_OPACITY);
+        let disabled_foreground = if checked {
+            disabled_on_fill(pressed_foreground, cx)
+        } else {
+            window.text_style().color.opacity(DISABLED_OPACITY)
+        };
+        let disabled_border = cx.theme().border.opacity(DISABLED_OPACITY);
+        let outline = self.variant == ToggleVariant::Outline;
         let instance_style = self.style.clone();
         let (border_corners, border_edges) =
             super::logical_corners_edges(self.border_corners, self.border_edges, cx);
@@ -222,7 +233,7 @@ impl RenderOnce for Toggle {
             .when(border_corners.bottom_right, |this| {
                 this.rounded_br(rounding)
             })
-            .when(self.variant == ToggleVariant::Outline, |this| {
+            .when(outline, |this| {
                 this.when(border_edges.left, |this| this.border_l_1())
                     .when(border_edges.right, |this| this.border_r_1())
                     .when(border_edges.top, |this| this.border_t_1())
@@ -242,12 +253,20 @@ impl RenderOnce for Toggle {
                     .text_color(cx.theme().accent_foreground)
             })
             .styles(|styles| {
-                styles.pressed(|style| {
-                    style
-                        .bg(pressed_background)
-                        .text_color(pressed_foreground)
-                        .refine_style(&instance_style)
-                })
+                styles
+                    .pressed(|style| {
+                        style
+                            .bg(pressed_background)
+                            .text_color(pressed_foreground)
+                            .refine_style(&instance_style)
+                    })
+                    .disabled(|style| {
+                        style
+                            .text_color(disabled_foreground)
+                            .when(checked, |style| style.bg(disabled_background))
+                            .when(outline, |style| style.border_color(disabled_border))
+                            .refine_style(&instance_style)
+                    })
             })
             .refine_style(&self.style)
             .children(self.children)
@@ -277,6 +296,7 @@ pub struct ToggleGroup {
     segmented: bool,
     single: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     items: Vec<Toggle>,
     on_click: Option<Rc<dyn Fn(&Vec<bool>, &mut Window, &mut App) + 'static>>,
 }
@@ -293,6 +313,7 @@ impl ToggleGroup {
             segmented: false,
             single: false,
             accessibility_label: None,
+            accessibility_id: None,
             items: Vec::new(),
             on_click: None,
         }
@@ -352,6 +373,12 @@ impl ToggleGroup {
         self.accessibility_label = Some(label.into());
         self
     }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
+    }
 }
 
 impl Sizable for ToggleGroup {
@@ -405,6 +432,7 @@ impl RenderOnce for ToggleGroup {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // Each item owns its click, so the group itself listens for none.
             .child(
                 crate::h_flex()
@@ -529,15 +557,11 @@ mod tests {
     fn harness(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (
-        &mut VisualTestContext,
-        Rc<RefCell<Vec<bool>>>,
-        Rc<Cell<usize>>,
-    ) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<bool>>>, Rc<Cell<usize>>) {
         cx.update(crate::init);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             let parent_clicks = parent_clicks.clone();
             move |_, _| ToggleHarness {
@@ -563,7 +587,8 @@ mod tests {
 
     #[gpui::test]
     fn canonical_pointer_activation_fires_once_and_focuses(cx: &mut TestAppContext) {
-        let (cx, changes, _) = harness(cx, false);
+        let (mut cx, changes, _) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(changes.borrow().as_slice(), &[true]);
         cx.update(|window, cx| assert!(window.focused(cx).is_some()));
@@ -571,7 +596,8 @@ mod tests {
 
     #[gpui::test]
     fn canonical_toggle_supports_tab_enter_and_space(cx: &mut TestAppContext) {
-        let (cx, changes, _) = harness(cx, false);
+        let (mut cx, changes, _) = harness(cx, false);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| assert!(window.focused(cx).is_some()));
         activate_key(cx, "enter");
@@ -581,7 +607,8 @@ mod tests {
 
     #[gpui::test]
     fn canonical_disabled_toggle_is_inert_and_blocks_parent(cx: &mut TestAppContext) {
-        let (cx, changes, parent_clicks) = harness(cx, true);
+        let (mut cx, changes, parent_clicks) = harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert!(changes.borrow().is_empty());
         assert_eq!(parent_clicks.get(), 0);
@@ -617,14 +644,14 @@ mod tests {
         cx: &mut TestAppContext,
         install_group_callback: bool,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         Rc<Cell<usize>>,
         Rc<RefCell<Vec<Vec<bool>>>>,
     ) {
         cx.update(crate::init);
         let child_clicks = Rc::new(Cell::new(0));
         let group_changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let child_clicks = child_clicks.clone();
             let group_changes = group_changes.clone();
             move |_, _| ToggleGroupHarness {
@@ -641,7 +668,8 @@ mod tests {
     fn legacy_toggle_group_overrides_child_callback_even_without_group_callback(
         cx: &mut TestAppContext,
     ) {
-        let (cx, child_clicks, changes) = toggle_group_harness(cx, false);
+        let (mut cx, child_clicks, changes) = toggle_group_harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(child_clicks.get(), 0);
         assert!(changes.borrow().is_empty());
@@ -649,7 +677,8 @@ mod tests {
 
     #[gpui::test]
     fn legacy_toggle_group_pointer_flips_only_the_clicked_rendered_value(cx: &mut TestAppContext) {
-        let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
+        let (mut cx, child_clicks, changes) = toggle_group_harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(child_clicks.get(), 0);
         assert_eq!(changes.borrow().as_slice(), &[vec![false, false]]);
@@ -657,7 +686,8 @@ mod tests {
 
     #[gpui::test]
     fn toggle_group_keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
-        let (cx, child_clicks, changes) = toggle_group_harness(cx, true);
+        let (mut cx, child_clicks, changes) = toggle_group_harness(cx, true);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus_next(cx));
         activate_key(cx, "enter");
         assert_eq!(child_clicks.get(), 0);
@@ -668,13 +698,14 @@ mod tests {
     fn a_keyboard_click_on_a_single_group_clears_the_checked_item(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| SelectionHarness {
                 single: true,
                 changes,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         // The first item is checked; keyboard activation clears it, as a
         // pointer click on it does.
@@ -706,10 +737,10 @@ mod tests {
     fn selection_harness(
         cx: &mut TestAppContext,
         single: bool,
-    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<Vec<bool>>>>) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<Vec<bool>>>>) {
         cx.update(crate::init);
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| SelectionHarness { single, changes }
         });
@@ -719,21 +750,24 @@ mod tests {
 
     #[gpui::test]
     fn single_toggle_group_moves_the_check_to_the_clicked_item(cx: &mut TestAppContext) {
-        let (cx, changes) = selection_harness(cx, true);
+        let (mut cx, changes) = selection_harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(90.), px(16.)), Modifiers::default());
         assert_eq!(changes.borrow().as_slice(), &[vec![false, true, false]]);
     }
 
     #[gpui::test]
     fn single_toggle_group_clears_the_checked_item_when_it_is_clicked(cx: &mut TestAppContext) {
-        let (cx, changes) = selection_harness(cx, true);
+        let (mut cx, changes) = selection_harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(30.), px(16.)), Modifiers::default());
         assert_eq!(changes.borrow().as_slice(), &[vec![false, false, false]]);
     }
 
     #[gpui::test]
     fn multi_toggle_group_keeps_the_other_checked_items(cx: &mut TestAppContext) {
-        let (cx, changes) = selection_harness(cx, false);
+        let (mut cx, changes) = selection_harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(90.), px(16.)), Modifiers::default());
         assert_eq!(changes.borrow().as_slice(), &[vec![true, true, false]]);
     }
@@ -790,13 +824,14 @@ mod tests {
             (theme.foreground, theme.accent_foreground)
         });
         let color = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let color = color.clone();
             move |_, _| ContentColorHarness {
                 checked: None,
                 color,
             }
         });
+        let cx = &mut cx;
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
         // The pointer starts at the window origin, over the first item; GPUI
         // Fast notes that hover when it paints, so rest it below the group.
@@ -835,7 +870,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -879,7 +915,8 @@ mod tests {
     #[gpui::test]
     fn the_label_names_the_toggle_and_the_tooltip_falls_back(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| NamingHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| NamingHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, _| {
             let find = |id: &'static str| {
@@ -908,7 +945,8 @@ mod tests {
     #[gpui::test]
     fn keyboard_focus_in_a_group_draws_a_focus_line(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| FocusHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| FocusHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("focus-ring").is_none());
 
@@ -955,7 +993,8 @@ mod tests {
     #[gpui::test]
     fn the_first_segment_keeps_its_whole_outside_ring(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| FilledFocusHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| FilledFocusHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| window.focus_next(cx));

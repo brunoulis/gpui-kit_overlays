@@ -12,6 +12,7 @@ use rust_i18n::t;
 
 use crate::ThemeStyled as _;
 use crate::beyond_window::ExtendBeyondWindow as _;
+use crate::styled::DISABLED_OPACITY;
 use crate::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, Size, StyleSized as _, StyledExt as _,
     actions::{Cancel, Confirm},
@@ -151,13 +152,19 @@ impl DateRangePreset {
     }
 }
 
+enum DateFormat {
+    Default,
+    Pattern(SharedString),
+    Custom(Box<dyn Fn(DateTime) -> SharedString>),
+}
+
 /// Use to store the state of the date picker.
 pub struct DatePickerState {
     focus_handle: FocusHandle,
     date: Date,
     open: bool,
     calendar: Entity<CalendarState>,
-    date_format: Option<SharedString>,
+    date_format: DateFormat,
     number_of_months: usize,
     disabled_matcher: Option<Rc<Matcher>>,
     /// `None` edits dates only.
@@ -237,7 +244,7 @@ impl DatePickerState {
             date,
             calendar,
             open: false,
-            date_format: None,
+            date_format: DateFormat::Default,
             number_of_months: 1,
             disabled_matcher: None,
             time_precision: None,
@@ -259,7 +266,20 @@ impl DatePickerState {
     /// Default: `%Y/%m/%d`, followed by the time in the configured precision
     /// and hour cycle when the picker edits times, e.g. `%H:%M` or `%I:%M %p`.
     pub fn date_format(mut self, format: impl Into<SharedString>) -> Self {
-        self.date_format = Some(format.into());
+        self.date_format = DateFormat::Pattern(format.into());
+        self
+    }
+
+    /// Set the field text and accessibility value from a complete date or range, including its times.
+    ///
+    /// Empty or incomplete selections show the placeholder. By default the picker
+    /// uses the pattern described in [`Self::date_format`]. If both builders are
+    /// called, the last one wins.
+    pub fn date_formatter<S>(mut self, format: impl Fn(DateTime) -> S + 'static) -> Self
+    where
+        S: Into<SharedString> + 'static,
+    {
+        self.date_format = DateFormat::Custom(Box::new(move |value| format(value).into()));
         self
     }
 
@@ -559,13 +579,21 @@ impl DatePickerState {
         self.focus_handle.focus(window, cx);
     }
 
-    fn display_format(&self) -> SharedString {
-        if let Some(format) = &self.date_format {
-            return format.clone();
+    fn display_value(&self) -> Option<SharedString> {
+        if !self.date.is_complete() {
+            return None;
         }
-        match self.edited_time_precision() {
-            Some(precision) => format!("%Y/%m/%d {}", precision.format(self.hour_cycle)).into(),
-            None => "%Y/%m/%d".into(),
+
+        let value = self.date_time();
+        match &self.date_format {
+            DateFormat::Default => match self.edited_time_precision() {
+                Some(precision) => {
+                    value.format(&format!("%Y/%m/%d {}", precision.format(self.hour_cycle)))
+                }
+                None => value.format("%Y/%m/%d"),
+            },
+            DateFormat::Pattern(pattern) => value.format(pattern),
+            DateFormat::Custom(format) => Some(format(value)),
         }
     }
 }
@@ -579,6 +607,7 @@ pub struct DatePicker {
     cleanable: bool,
     placeholder: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     size: Size,
     number_of_months: Option<usize>,
     presets: Option<Vec<DateRangePreset>>,
@@ -638,6 +667,7 @@ impl DatePicker {
             cleanable: false,
             placeholder: None,
             accessibility_label: None,
+            accessibility_id: None,
             size: Size::default(),
             style: StyleRefinement::default(),
             number_of_months: None,
@@ -659,6 +689,12 @@ impl DatePicker {
     /// The placeholder and the selected date are not used as the name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -727,17 +763,13 @@ impl RenderOnce for DatePicker {
             .unwrap_or(state.number_of_months)
             .max(1);
         let month_count = number_of_months as f32;
-        let show_clean = self.cleanable && state.date.is_some();
-        let placeholder = self
-            .placeholder
-            .clone()
-            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
+        let show_clean = self.cleanable && !self.disabled && state.date.is_some();
         let display_title = state
-            .date_time()
-            .format(&state.display_format())
-            .unwrap_or(placeholder);
+            .display_value()
+            .or(self.placeholder)
+            .unwrap_or_else(|| t!("DatePicker.placeholder").into());
 
-        let (bg, fg) = input_style(self.disabled, cx);
+        let (bg, fg) = input_style(cx);
 
         let picker_state = self.state.clone();
 
@@ -749,6 +781,7 @@ impl RenderOnce for DatePicker {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .disabled(self.disabled)
             .on_open_change(move |open, window, cx| {
                 picker_state.update(cx, |state, cx| state.set_open(open, window, cx));
@@ -778,7 +811,6 @@ impl RenderOnce for DatePicker {
                     .when(self.appearance, |this| {
                         this.bg(bg)
                             .text_color(fg)
-                            .when(self.disabled, |this| this.opacity(0.5))
                             .border_1()
                             .border_color(cx.theme().input)
                             .rounded(cx.theme().radius)
@@ -792,6 +824,7 @@ impl RenderOnce for DatePicker {
                     )
                     .input_text_size(self.size)
                     .input_size(self.size)
+                    .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                     .when(!self.disabled, |this| {
                         this.on_click(
                             window.listener_for(&self.state, DatePickerState::toggle_calendar),
@@ -822,19 +855,18 @@ impl RenderOnce for DatePicker {
                                     })
                                     .child(display_title),
                             )
-                            .when(!self.disabled, |this| {
-                                this.when(show_clean, |this| {
+                            .map(|this| {
+                                if show_clean {
                                     this.child(clear_button(cx).on_click(
                                         window.listener_for(&self.state, DatePickerState::clean),
                                     ))
-                                })
-                                .when(!show_clean, |this| {
+                                } else {
                                     this.child(
                                         Icon::new(IconName::Calendar)
                                             .xsmall()
                                             .text_color(cx.theme().muted_foreground),
                                     )
-                                })
+                                }
                             }),
                     ),
             )
@@ -934,9 +966,10 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| Harness {
             state: cx.new(|cx| DatePickerState::new(window, cx)),
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(600.)));
         let draw = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
@@ -975,9 +1008,10 @@ mod tests {
     #[gpui::test]
     fn state_number_of_months_reaches_the_calendar(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| Harness {
             state: cx.new(|cx| DatePickerState::new(window, cx).number_of_months(2)),
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(600.)));
         let draw = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
@@ -1004,9 +1038,10 @@ mod tests {
         // never on the same date, and one of them is not the system's.
         for hours in [14, -12] {
             let zone = TimeZone::fixed(jiff::tz::offset(hours));
-            let (view, cx) = cx.add_window_view(|window, cx| Harness {
+            let (view, mut cx) = cx.add_window_view(|window, cx| Harness {
                 state: cx.new(|cx| DatePickerState::new(window, cx).time_zone(zone.clone())),
             });
+            let cx = &mut cx;
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let state = cx.update(|_, cx| view.read(cx).state.clone());
             let before = zone.to_datetime(jiff::Timestamp::now()).date();
@@ -1021,9 +1056,10 @@ mod tests {
     #[gpui::test]
     fn state_set_time_zone_moves_today(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| Harness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| Harness {
             state: cx.new(|cx| DatePickerState::new(window, cx)),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let state = cx.update(|_, cx| view.read(cx).state.clone());
         let today = |cx: &mut VisualTestContext| {
@@ -1052,16 +1088,19 @@ mod tests {
 
     impl Render for NamedHarness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            DatePicker::new(&self.state).accessibility_label("Due date")
+            DatePicker::new(&self.state)
+                .accessibility_label("Due date")
+                .accessibility_id("task.due-date")
         }
     }
 
     #[gpui::test]
     fn accessibility_label_names_the_picker(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| NamedHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| NamedHarness {
             state: cx.new(|cx| DatePickerState::new(window, cx)),
         });
+        let cx = &mut cx;
         let state = cx.update(|_, cx| view.read(cx).state.clone());
         cx.update(|window, cx| {
             state.update(cx, |s, cx| s.set_date(civil::date(2025, 3, 4), window, cx));
@@ -1071,6 +1110,7 @@ mod tests {
                 .find(|node| node.role() == Some(gpui::Role::ComboBox))
                 .expect("a date picker node");
             assert_eq!(picker.label(), Some("Due date"));
+            assert_eq!(picker.author_id(), Some("task.due-date"));
             assert_eq!(picker.value(), Some("2025/03/04"));
         });
     }
@@ -1095,10 +1135,11 @@ mod tests {
     #[gpui::test]
     fn a_disabled_picker_ignores_editing_keys(cx: &mut gpui::TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| DisabledHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| DisabledHarness {
             state: cx.new(|cx| DatePickerState::new(window, cx)),
             disabled: true,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(600.)));
         let draw = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {

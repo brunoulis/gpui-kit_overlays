@@ -1,5 +1,7 @@
 use crate::theme::ActiveTheme;
-use crate::{Disableable, Icon, IconName, Sizable, Size, StyledExt, h_flex};
+use crate::{
+    Disableable, Icon, IconName, Sizable, Size, StyledExt, h_flex, styled::DISABLED_OPACITY,
+};
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _};
 use rust_i18n::t;
 use std::rc::Rc;
@@ -141,6 +143,7 @@ impl RenderOnce for Rating {
             .flex_row_dir(cx)
             .id(id)
             .flex_nowrap()
+            .when(disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.style)
             .on_hover(window.listener_for(&state, move |state, hovered, _, cx| {
                 if !hovered && state.hovered_value != 0 {
@@ -173,7 +176,9 @@ impl RenderOnce for Rating {
                             .p_0p5()
                             .flex_none()
                             .flex_shrink_0()
-                            .when(filled || hovered, |this| this.text_color(active_color))
+                            .when(filled || (hovered && !disabled), |this| {
+                                this.text_color(active_color)
+                            })
                             .child(
                                 Icon::new(if filled {
                                     IconName::StarFill
@@ -267,10 +272,10 @@ mod tests {
     fn open(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<usize>>>) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<usize>>>) {
         cx.update(crate::init);
         let picks = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let picks = picks.clone();
             move |_, _| Harness { picks, disabled }
         });
@@ -293,7 +298,8 @@ mod tests {
     /// anonymous clickable glyph.
     #[gpui::test]
     fn every_star_is_a_named_button(cx: &mut TestAppContext) {
-        let (cx, _) = open(cx, false);
+        let (mut cx, _) = open(cx, false);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let json = cx
@@ -382,7 +388,8 @@ mod tests {
             states
         }
 
-        let (cx, _) = open(cx, false);
+        let (mut cx, _) = open(cx, false);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(star_states(cx), expected(0), "no star at value 0");
@@ -400,7 +407,8 @@ mod tests {
     /// its click handler.
     #[gpui::test]
     fn enter_and_space_select_the_focused_star(cx: &mut TestAppContext) {
-        let (cx, picks) = open(cx, false);
+        let (mut cx, picks) = open(cx, false);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.focus_next(cx);
             assert!(
@@ -425,7 +433,8 @@ mod tests {
     /// target.
     #[gpui::test]
     fn a_disabled_rating_is_not_keyboard_reachable(cx: &mut TestAppContext) {
-        let (cx, picks) = open(cx, true);
+        let (mut cx, picks) = open(cx, true);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.focus_next(cx);
             assert!(
@@ -453,7 +462,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| Ratings);
+        let (_, mut cx) = cx.add_window_view(|_, _| Ratings);
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(200.)));
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));

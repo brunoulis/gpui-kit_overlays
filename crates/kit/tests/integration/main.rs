@@ -58,6 +58,8 @@ mod menu;
 mod overlays;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod painted_text;
+#[cfg(all(feature = "test-support", feature = "component"))]
+mod picker_focus;
 #[cfg(feature = "test-support")]
 mod query_helpers;
 #[cfg(all(feature = "test-support", feature = "component"))]
@@ -77,5 +79,7 @@ mod test_macro;
 mod text_selection;
 #[cfg(all(feature = "test-support", feature = "component"))]
 mod touch_selection;
+#[cfg(all(feature = "test-support", feature = "component"))]
+mod virtual_list_selection;
 #[cfg(feature = "test-support")]
 mod window;

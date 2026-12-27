@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn native_padding_and_fixed_size_are_measured_without_fake_scaling() {
-        let mut app = gpui::TestApp::new();
+        let mut app = gpui::TestAppContext::single();
         in_prepaint(&mut app, |window, cx| {
             let native = InlineElement::new(
                 div()
@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn invalid_baseline_uses_text_fallback_and_zero_width_remains_finite() {
-        let mut app = gpui::TestApp::new();
+        let mut app = gpui::TestAppContext::single();
         in_prepaint(&mut app, |window, cx| {
             for baseline in [px(f32::NAN), px(-1.), px(30.)] {
                 let native =
@@ -533,24 +533,31 @@ mod tests {
 
     #[test]
     fn atomic_wrapper_does_not_mislabel_native_controls_as_images() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, window, cx| {
-            let measured =
-                MeasuredInlineObject::measure("member", None, &TextStyle::default(), window, cx);
-            let object = InlineObject::new(
-                "member",
-                "member".into(),
-                "Member profile".into(),
-                measured,
-                Arc::default(),
-                Bounds::default(),
-                crate::text::state::ParagraphRows::single(Bounds::default()),
-            );
-            let mut accessible = gpui::accesskit::Node::new(Role::Unknown);
-            object.write_a11y_info(&mut accessible);
-            assert_eq!(accessible.role(), Role::GenericContainer);
-            assert_eq!(accessible.label(), Some("Member profile"));
-        });
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, window, cx| {
+                let measured = MeasuredInlineObject::measure(
+                    "member",
+                    None,
+                    &TextStyle::default(),
+                    window,
+                    cx,
+                );
+                let object = InlineObject::new(
+                    "member",
+                    "member".into(),
+                    "Member profile".into(),
+                    measured,
+                    Arc::default(),
+                    Bounds::default(),
+                    crate::text::state::ParagraphRows::single(Bounds::default()),
+                );
+                let mut accessible = gpui::accesskit::Node::new(Role::Unknown);
+                object.write_a11y_info(&mut accessible);
+                assert_eq!(accessible.role(), Role::GenericContainer);
+                assert_eq!(accessible.label(), Some("Member profile"));
+            })
+            .unwrap();
     }
 }

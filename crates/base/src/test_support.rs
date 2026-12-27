@@ -39,6 +39,7 @@ pub struct ElementSnapshot {
     label: Option<SharedString>,
     description: Option<SharedString>,
     placeholder: Option<SharedString>,
+    author_id: Option<SharedString>,
 }
 impl fmt::Debug for ElementSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,6 +71,7 @@ impl fmt::Debug for ElementSnapshot {
             .field("label", &self.label)
             .field("description", &self.description)
             .field("placeholder", &self.placeholder)
+            .field("author_id", &self.author_id)
             .finish()
     }
 }
@@ -136,6 +138,10 @@ impl ElementSnapshot {
     /// The accessibility label; it can intentionally differ from visible text.
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+    /// The author-provided accessibility identifier, such as AXIdentifier on macOS.
+    pub fn author_id(&self) -> Option<&str> {
+        self.author_id.as_deref()
     }
     /// The accessibility description, read after the label; it does not replace it.
     pub fn description(&self) -> Option<&str> {
@@ -242,6 +248,7 @@ impl Registration {
             label: semantics.label.clone(),
             description: semantics.description.clone(),
             placeholder: semantics.placeholder.clone(),
+            author_id: semantics.author_id.clone(),
         })
     }
 }
@@ -535,6 +542,7 @@ impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element fo
             label: node.label().map(|label| label.to_owned().into()),
             description: node.description().map(|text| text.to_owned().into()),
             placeholder: node.placeholder().map(|text| text.to_owned().into()),
+            author_id: node.author_id().map(|id| id.to_owned().into()),
         };
         let registration =
             window.with_element_state(global_id, |state: Option<Rc<Registration>>, window| {
@@ -816,7 +824,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unpainted_semantic_owner_is_an_error_for_try_find_all(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| MissingOwner);
+        let (_, mut cx) = cx.add_window_view(|_, _| MissingOwner);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let error = try_find_all(window, &[], &"frame".into()).expect_err("owner is missing");
@@ -827,10 +836,23 @@ mod tests {
     #[gpui::test]
     #[should_panic(expected = "was not observed")]
     fn an_unpainted_semantic_owner_still_panics_for_find_all(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| MissingOwner);
+        let (_, mut cx) = cx.add_window_view(|_, _| MissingOwner);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             find_all(window, &[], &"frame".into());
         });
     }
+}
+
+/// Draws a window's frame now, without presenting it.
+#[cfg(test)]
+pub(crate) fn draw_window(
+    window: impl Into<gpui::AnyWindowHandle>,
+    app: &mut gpui::TestAppContext,
+) {
+    gpui::AppContext::update_window(app, window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx)
+    })
+    .unwrap();
 }

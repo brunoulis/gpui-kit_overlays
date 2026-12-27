@@ -166,8 +166,9 @@ mod tests {
 
     #[gpui::test]
     fn text_selection_footer_stays_fixed_when_document_scrolls(cx: &mut TestAppContext) {
-        let (view, window) =
+        let (view, mut window) =
             cx.add_window_view(|window, cx| BaseShowcase::new("text-selection", window, cx));
+        let window = &mut window;
         window.update(|window, cx| window.draw(cx).clear(cx));
 
         let (footer_bounds, scroll) = view.read_with(window, |view, _| {

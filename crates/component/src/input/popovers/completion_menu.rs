@@ -550,7 +550,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         let (editor, menu) = window.update(|window, cx| {
             let editor = cx.new(|cx| EditorState::new(window, cx).default_value("co"));
             let menu = CompletionMenu::new(editor.clone(), window, cx);
@@ -600,10 +600,11 @@ mod tests {
         cx.update(crate::init);
         let propagated_down = Rc::new(std::cell::Cell::new(0));
         let count = propagated_down.clone();
-        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| EditorHarness {
             editor: cx.new(|cx| EditorState::new(window, cx)),
             propagated_down: count,
         });
+        let cx = &mut cx;
         let editor = view.read_with(cx, |view, _| view.editor.clone());
 
         cx.update(|window, cx| {
@@ -645,10 +646,11 @@ mod tests {
         cx.update(crate::init);
         let propagated_down = Rc::new(std::cell::Cell::new(0));
         let count = propagated_down.clone();
-        let (view, cx) = cx.add_window_view(|window, cx| EditorHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| EditorHarness {
             editor: cx.new(|cx| EditorState::new(window, cx)),
             propagated_down: count,
         });
+        let cx = &mut cx;
         let editor = view.read_with(cx, |view, _| view.editor.clone());
 
         cx.update(|window, cx| {
@@ -674,6 +676,92 @@ mod tests {
             propagated_down.get(),
             0,
             "code-action navigation is handled by its menu"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_accepts_the_selected_completion(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, mut cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: Rc::default(),
+        });
+        let cx = &mut cx;
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_completion_items(
+                    0,
+                    "",
+                    ["alpha", "beta"]
+                        .into_iter()
+                        .map(|label| CompletionItem {
+                            label: label.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("down tab");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.value().as_ref(), "beta");
+            assert!(!editor.completion_menu_state().open);
+        });
+
+        // With no menu open, Tab indents as before.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let indented = editor.read_with(cx, |editor, _| editor.value().to_string());
+        assert!(
+            !indented.is_empty() && indented.trim().is_empty(),
+            "{indented:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_indents_with_the_code_action_menu_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (view, mut cx) = cx.add_window_view(|window, cx| EditorHarness {
+            editor: cx.new(|cx| EditorState::new(window, cx)),
+            propagated_down: Rc::default(),
+        });
+        let cx = &mut cx;
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.present_code_actions(
+                    vec![gpui_base::input::CodeActionItem {
+                        provider_id: "test".into(),
+                        action: lsp_types::CodeAction {
+                            title: "Fix".into(),
+                            ..Default::default()
+                        },
+                    }],
+                    cx,
+                );
+                editor.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let indented = editor.read_with(cx, |editor, _| editor.value().to_string());
+        assert!(
+            !indented.is_empty() && indented.trim().is_empty(),
+            "Tab only confirms the completion menu: {indented:?}"
         );
     }
 }

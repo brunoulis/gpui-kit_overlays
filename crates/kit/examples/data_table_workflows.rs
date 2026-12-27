@@ -578,7 +578,8 @@ mod tests {
             gpui_kit::init(cx);
             bind_keys(cx);
         });
-        let (view, cx) = cx.add_window_view(|window, cx| OrderTable::new(window, cx));
+        let (view, mut cx) = cx.add_window_view(|window, cx| OrderTable::new(window, cx));
+        let cx = &mut cx;
         let table = view.read_with(cx, |view, _| view.table.clone());
         cx.update(|window, cx| {
             table.update(cx, |table, cx| {

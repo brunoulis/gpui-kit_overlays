@@ -110,7 +110,7 @@ fn controlled_change_callbacks_preserve_activation_and_replace_aliases(cx: &mut 
         ] {
             for disabled in [false, true] {
                 let requests = Rc::new(RefCell::new(Vec::new()));
-                let (_, visual) = cx.add_window_view({
+                let (_, mut visual) = cx.add_window_view({
                     let requests = requests.clone();
                     move |_, _| Harness {
                         control,
@@ -119,6 +119,7 @@ fn controlled_change_callbacks_preserve_activation_and_replace_aliases(cx: &mut 
                         requests,
                     }
                 });
+                let visual = &mut visual;
                 visual.update(|window, cx| window.draw(cx).clear(cx));
                 // A radio group picks its tab stop after its first layout and
                 // installs it on the next frame, as a running app draws it.
@@ -186,10 +187,11 @@ fn owner_applies_requested_value_before_the_next_activation(cx: &mut TestAppCont
     }
 
     cx.update(gpui_component::init);
-    let (owner, visual) = cx.add_window_view(|_, _| Owner {
+    let (owner, mut visual) = cx.add_window_view(|_, _| Owner {
         checked: false,
         requests: vec![],
     });
+    let visual = &mut visual;
     visual.update(|window, cx| window.draw(cx).clear(cx));
     visual.simulate_click(gpui::point(px(8.), px(8.)), Modifiers::default());
     visual.update(|window, cx| {

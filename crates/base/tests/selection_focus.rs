@@ -1,6 +1,7 @@
 //! Selection controls keep their place in the focus path when disabled by a
 //! controlled update, so native Tab can still leave them in either direction.
 
+use gpui::TestBackgroundExecutorExt;
 use gpui::{
     AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, ParentElement as _, Render, Styled as _, TestAppContext,
@@ -93,7 +94,8 @@ fn check_disabled_focus(cx: &mut TestAppContext, control: Control) {
             disabled: false,
             changes: 0,
         });
-        let (_, cx) = cx.add_window_view(|window, cx| Root::new(controls.clone(), window, cx));
+        let (_, mut cx) = cx.add_window_view(|window, cx| Root::new(controls.clone(), window, cx));
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.executor().run_until_parked();
         cx.update(|window, cx| {

@@ -1300,6 +1300,7 @@ fn level_color(level: ToastLevel, colors: &ColorTokens) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     struct Content;
@@ -1310,7 +1311,7 @@ mod tests {
         }
     }
 
-    fn shell_root(cx: &mut TestAppContext) -> (Entity<ShellRoot>, &mut VisualTestContext) {
+    fn shell_root(cx: &mut TestAppContext) -> (Entity<ShellRoot>, VisualTestContext) {
         cx.update(crate::init);
         cx.add_window_view(|window, cx| {
             let content = cx.new(|_| Content).into();
@@ -1353,7 +1354,7 @@ mod tests {
         cx.update(crate::init);
         let below = Rc::new(std::cell::Cell::new(None));
         let below_for_host = below.clone();
-        let (host, cx) = cx.add_window_view(move |window, cx| {
+        let (host, mut cx) = cx.add_window_view(move |window, cx| {
             let root = cx.new(|cx| {
                 let content = cx.new(|_| Sized).into();
                 ShellRoot::new(content, window, cx)
@@ -1363,6 +1364,7 @@ mod tests {
                 below: below_for_host,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let filled = below.get().expect("painted").origin.y;
         // The 10px marker shares the 300px column, so a filling root gets the
@@ -1399,10 +1401,10 @@ mod tests {
         }
     }
 
-    fn shell_root_with_field(cx: &mut TestAppContext) -> (FocusHandle, &mut VisualTestContext) {
+    fn shell_root_with_field(cx: &mut TestAppContext) -> (FocusHandle, VisualTestContext) {
         cx.update(crate::init);
         let handle = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let handle = handle.clone();
             move |window, cx| {
                 let content = cx
@@ -1422,7 +1424,8 @@ mod tests {
 
     #[gpui::test]
     fn a_press_on_the_background_clears_the_keyboard(cx: &mut TestAppContext) {
-        let (field, cx) = shell_root_with_field(cx);
+        let (field, mut cx) = shell_root_with_field(cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.focus(&field, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1439,7 +1442,8 @@ mod tests {
 
     #[gpui::test]
     fn a_press_on_a_focusable_element_does_not_clear_it(cx: &mut TestAppContext) {
-        let (field, cx) = shell_root_with_field(cx);
+        let (field, mut cx) = shell_root_with_field(cx);
+        let cx = &mut cx;
 
         // Pressing the field focuses it, and pressing it again while it is
         // already focused must not blur and refocus it: that churn is what
@@ -1456,7 +1460,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_the_top_dialog_leaves_the_one_below(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (first, second) = (view(cx), view(cx));
 
         root.update_in(cx, |root, window, cx| {
@@ -1481,7 +1486,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_closes_only_the_topmost_dialog(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (first, second) = (view(cx), view(cx));
 
         root.update_in(cx, |root, window, cx| {
@@ -1500,7 +1506,8 @@ mod tests {
 
     #[gpui::test]
     fn a_dialog_that_refuses_escape_stays_open(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let content = view(cx);
 
         root.update_in(cx, |root, window, cx| {
@@ -1519,7 +1526,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_a_dialog_restores_the_previous_focus(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let content = view(cx);
 
         let before = cx.update(|window, cx| {
@@ -1540,7 +1548,8 @@ mod tests {
 
     #[gpui::test]
     fn a_nested_dialog_restores_focus_to_the_one_below(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (first, second) = (view(cx), view(cx));
 
         root.update_in(cx, |root, window, cx| root.open_dialog(first, window, cx));
@@ -1554,7 +1563,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_all_dialogs_restores_the_focus_the_stack_started_from(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (first, second) = (view(cx), view(cx));
 
         let before = cx.update(|window, cx| {
@@ -1573,7 +1583,8 @@ mod tests {
 
     #[gpui::test]
     fn a_sheet_is_replaced_rather_than_stacked(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (first, second) = (view(cx), view(cx));
 
         let before = cx.update(|window, cx| {
@@ -1604,7 +1615,8 @@ mod tests {
     /// and the one where a duplicated element id or a missing hitbox shows up.
     #[gpui::test]
     fn every_layer_draws_together(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         let (sheet, first, second) = (view(cx), view(cx), view(cx));
 
         root.update_in(cx, |root, window, cx| {
@@ -1622,7 +1634,8 @@ mod tests {
 
     #[gpui::test]
     fn a_dismissed_toast_is_unmounted_once_its_exit_completes(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
 
         root.update_in(cx, |root, window, cx| {
             root.push_toast(ToastRequest::new("Saved").with_id("saved"), window, cx)
@@ -1640,7 +1653,8 @@ mod tests {
 
     #[gpui::test]
     fn a_toast_retires_itself_when_its_timeout_elapses(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 
@@ -1659,7 +1673,8 @@ mod tests {
 
     #[gpui::test]
     fn the_toast_clock_runs_only_while_a_toast_is_mounted(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 
@@ -1705,7 +1720,8 @@ mod tests {
 
     #[gpui::test]
     fn a_toast_expires_while_the_window_is_in_the_background(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
 
         root.update_in(cx, |root, window, cx| {
             assert!(!window.is_window_active());
@@ -1723,7 +1739,8 @@ mod tests {
 
     #[gpui::test]
     fn pushing_the_same_toast_id_replaces_it(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
 
         for _ in 0..3 {
             root.update_in(cx, |root, window, cx| {
@@ -1735,7 +1752,8 @@ mod tests {
 
     #[gpui::test]
     fn toasts_pushed_without_an_id_stack(cx: &mut TestAppContext) {
-        let (root, cx) = shell_root(cx);
+        let (root, mut cx) = shell_root(cx);
+        let cx = &mut cx;
 
         for _ in 0..3 {
             root.update_in(cx, |root, window, cx| {

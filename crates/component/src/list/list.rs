@@ -2,10 +2,11 @@ use std::time::Duration;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::actions::{
-    Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectUp,
+    Cancel, Confirm, ExtendSelectionDown, ExtendSelectionUp, SelectDown, SelectFirst, SelectLast,
+    SelectUp,
 };
 use crate::input::{InputState, SelectAll};
-use crate::list::cache::{MeasuredEntrySize, RowEntry, RowsCache};
+use crate::list::cache::{ItemHeights, MeasuredEntrySize, RowEntry, RowsCache};
 use crate::{
     ActiveTheme, IconName, Size,
     input::{Input, InputEvent},
@@ -17,7 +18,7 @@ use crate::{VirtualListScrollHandle, list::ListDelegate, v_virtual_list};
 use gpui::{
     App, AvailableSpace, ClickEvent, Context, DefiniteLength, EdgesRefinement, EventEmitter,
     ListSizingBehavior, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Subscription, px, size,
+    StatefulInteractiveElement, StyleRefinement, Subscription, TextStyle, px, size,
 };
 use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
@@ -42,6 +43,8 @@ pub(crate) fn init(cx: &mut App) {
         ),
         KeyBinding::new("up", SelectUp, context),
         KeyBinding::new("down", SelectDown, context),
+        KeyBinding::new("home", SelectFirst, context),
+        KeyBinding::new("end", SelectLast, context),
         KeyBinding::new("shift-up", ExtendSelectionUp, context),
         KeyBinding::new("shift-down", ExtendSelectionDown, context),
         KeyBinding::new(
@@ -146,6 +149,19 @@ struct ListOptions {
     record_items_height: bool,
     hold_items_height: bool,
     paddings: EdgesRefinement<DefiniteLength>,
+    /// Measure every item at this width instead of one for all of them.
+    variable_item_width: Option<Pixels>,
+}
+
+/// What the items were measured with; a change measures them again.
+#[derive(Clone, PartialEq)]
+struct ItemsMeasureKey {
+    width: Pixels,
+    size: Size,
+    text_style: TextStyle,
+    rem_size: Pixels,
+    scale_factor: f32,
+    sections: Vec<usize>,
 }
 
 impl Default for ListOptions {
@@ -159,6 +175,7 @@ impl Default for ListOptions {
             hold_items_height: false,
             search_placeholder: None,
             paddings: EdgesRefinement::default(),
+            variable_item_width: None,
         }
     }
 }
@@ -190,6 +207,8 @@ pub struct ListState<D: ListDelegate> {
     held_items_height: Rc<Cell<Option<Pixels>>>,
     /// The items height as last drawn, while it is recorded.
     drawn_items_height: Rc<Cell<Option<Pixels>>>,
+    /// The item heights measured with `ListOptions::variable_item_width`.
+    item_heights: Option<(ItemsMeasureKey, ItemHeights)>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
@@ -237,6 +256,7 @@ where
             reset_on_cancel: true,
             held_items_height: Rc::default(),
             drawn_items_height: Rc::default(),
+            item_heights: None,
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -247,6 +267,23 @@ where
     /// next paint records it again. Call it when a popup menu is closed.
     pub(crate) fn reset_held_items_height(&self) {
         self.held_items_height.set(None);
+    }
+
+    /// Measure the items again on the next render, for a change to what they
+    /// show. Only items sized one by one keep their measured heights.
+    pub(crate) fn invalidate_item_heights(&mut self) {
+        if let Some((_, heights)) = &mut self.item_heights {
+            heights.invalidate();
+        }
+    }
+
+    /// The height reserved for each item, in display order.
+    #[cfg(test)]
+    pub(crate) fn item_heights_for_test(&self) -> Vec<f32> {
+        (0..self.rows_cache.len())
+            .filter(|ix| self.rows_cache.get(*ix).is_some_and(|row| row.is_entry()))
+            .map(|ix| self.rows_cache.entries_sizes[ix].height.as_f32())
+            .collect()
     }
 
     /// The items heights recorded for [`List::hold_items_height`], shared
@@ -759,7 +796,12 @@ where
         cx: &mut Context<Self>,
     ) {
         self.set_searching(true, window, cx);
+        // From here on, not when the rows arrive: going back to the query
+        // before this one has to search again, or this one's rows would land
+        // under a text they do not match.
+        self.last_query = Some(query.clone());
         let search = self.delegate.perform_search(&query, window, cx);
+        self.invalidate_item_heights();
 
         if self.is_multiple() {
             // Keyed items keep their selection through the new results;
@@ -777,9 +819,11 @@ where
             // emptied or refilled the list since the last render. Ask the
             // delegate which row exists now, rather than the cache, so that
             // Enter confirms the first match instead of a row that is gone.
-            let first = (0..self.delegate.sections_count(cx).max(1))
-                .find(|section| self.delegate.items_count(*section, cx) > 0)
-                .map(|section| IndexPath::default().section(section));
+            // Like the arrow keys, this passes over a disabled row.
+            let rows = ListRows::new(&self.delegate, cx);
+            let first = rows
+                .next_enabled(None, true)
+                .and_then(|row| rows.index_path(row));
             self._set_selected_index(first, window, cx);
         } else {
             self._set_selected_index(None, window, cx);
@@ -789,8 +833,10 @@ where
             search.await;
 
             _ = this.update_in(window, |this, _, _| {
+                // Heights of the previous results would misplace the first
+                // rows the list returns to.
+                this.item_heights = None;
                 this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-                this.last_query = Some(query);
             });
 
             // Always wait 100ms to avoid flicker
@@ -928,6 +974,46 @@ where
         }
     }
 
+    pub(crate) fn on_action_select_first(
+        &mut self,
+        _: &SelectFirst,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.end_enabled_item(false, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    pub(crate) fn on_action_select_last(
+        &mut self,
+        _: &SelectLast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.end_enabled_item(true, cx) {
+            self.select_item(ix, window, cx);
+        }
+    }
+
+    /// The first item that is not disabled, or the last one when `last`, or
+    /// `None` when every item is disabled.
+    fn end_enabled_item(&self, last: bool, cx: &App) -> Option<IndexPath> {
+        let mut ix = None;
+        for _ in 0..self.rows_cache.items_count() {
+            let next = if last {
+                self.rows_cache.prev(ix)
+            } else {
+                self.rows_cache.next(ix)
+            };
+            if !self.delegate.is_item_disabled(next, cx) {
+                return Some(next);
+            }
+            ix = Some(next);
+        }
+        None
+    }
+
     /// The next item that is not disabled, wrapping at the ends, or `None`
     /// when every item is disabled.
     fn adjacent_enabled_item(&self, forward: bool, cx: &App) -> Option<IndexPath> {
@@ -966,7 +1052,8 @@ where
         // Empty sections are skipped, so section 0 may render no header or
         // footer. Measure the section the sample row comes from instead.
         let section_to_measure = item_to_measure.map(|ix| ix.section).unwrap_or(0);
-        if let Some(index) = item_to_measure {
+        let variable = self.options.variable_item_width.is_some();
+        if let Some(index) = item_to_measure.filter(|_| !variable) {
             measured_size.item_size = self
                 .render_list_item(index, window, cx)
                 .into_any_element()
@@ -988,10 +1075,14 @@ where
             measured_size.section_footer_size = el.layout_as_root(available_space, window, cx);
         }
 
-        self.rows_cache
-            .prepare_if_needed(sections_count, measured_size, cx, |section_ix, cx| {
-                self.delegate.items_count(section_ix, cx)
-            });
+        let item_heights = self.measure_item_heights(sections_count, &measured_size, window, cx);
+        self.rows_cache.prepare_if_needed(
+            sections_count,
+            measured_size,
+            item_heights,
+            cx,
+            |section_ix, cx| self.delegate.items_count(section_ix, cx),
+        );
 
         let items_count = self.rows_cache.items_count();
         if self.is_multiple() && items_count != self.selection_rows_count {
@@ -1001,6 +1092,138 @@ where
                     .update(cx, SelectionEvents::emit_change);
             }
         }
+    }
+
+    /// The height of every item when they are sized one by one, measured only
+    /// when something they depend on changed: the items near the view now, and
+    /// the rest over the next frames.
+    fn measure_item_heights(
+        &mut self,
+        sections_count: usize,
+        measured_size: &MeasuredEntrySize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<Vec<Pixels>>> {
+        /// What a frame may spend on items that are not needed to draw it.
+        const ITEMS_PER_FRAME: usize = 24;
+
+        let Some(width) = self.options.variable_item_width else {
+            self.item_heights = None;
+            return None;
+        };
+        let key = ItemsMeasureKey {
+            width,
+            size: self.options.size,
+            text_style: window.text_style(),
+            rem_size: window.rem_size(),
+            scale_factor: window.scale_factor(),
+            sections: (0..sections_count)
+                .map(|section| self.delegate.items_count(section, cx))
+                .collect(),
+        };
+        let items_count = key.sections.iter().sum();
+
+        // The heights so far stay as estimates, so the view keeps its place
+        // while the items are measured again.
+        let mut fresh = false;
+        let mut heights = match self.item_heights.take() {
+            Some((measured, heights)) if measured == key => heights,
+            Some((_, mut heights)) if heights.len() > 0 => {
+                heights.resize(items_count);
+                heights.invalidate();
+                heights
+            }
+            _ => {
+                fresh = true;
+                ItemHeights::new(items_count, px(0.))
+            }
+        };
+        if heights.is_complete() {
+            let result = heights.heights();
+            self.item_heights = Some((key, heights));
+            return Some(result);
+        }
+
+        let header = measured_size.section_header_size.height;
+        let footer = measured_size.section_footer_size.height;
+        let row_of = |ix: IndexPath| {
+            let count = *key.sections.get(ix.section)?;
+            (ix.row < count).then(|| key.sections[..ix.section].iter().sum::<usize>() + ix.row)
+        };
+        // The item at the top of the view and where it starts.
+        let top_item = |heights: &[Pixels], offset: Pixels| {
+            let (mut row, mut top) = (0, px(0.));
+            for count in key.sections.iter().filter(|count| **count > 0) {
+                top += header;
+                for _ in 0..*count {
+                    if top + heights[row] > offset || row + 1 == heights.len() {
+                        return (row, top);
+                    }
+                    top += heights[row];
+                    row += 1;
+                }
+                top += footer;
+            }
+            (row, top)
+        };
+
+        let extent = match self.options.max_height {
+            Some(Length::Definite(DefiniteLength::Absolute(height))) => {
+                height.to_pixels(window.rem_size())
+            }
+            _ => window.viewport_size().height,
+        };
+        let target = self.deferred_scroll_to_index.and_then(|(ix, _)| row_of(ix));
+        let mut offset = self.scroll_handle.base_handle().offset();
+
+        let available_space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let sections = key.sections.clone();
+        let mut measure = |row: usize| {
+            let (mut section, mut row) = (0, row);
+            while row >= sections[section] {
+                row -= sections[section];
+                section += 1;
+            }
+            self.render_list_item(IndexPath::new(row).section(section), window, cx)
+                .into_any_element()
+                .layout_as_root(available_space, window, cx)
+                .height
+        };
+
+        if fresh {
+            heights = ItemHeights::new(items_count, measure(target.unwrap_or(0)));
+        }
+        let before = heights.heights();
+        let (anchor, anchor_top) = top_item(&before, -offset.y);
+        // A list that scrolls to an item shows it at an edge of the view or
+        // within it, so the items around it are the ones to be drawn.
+        let mut count = match target {
+            Some(target) => heights.measure_around(target, extent, &mut measure),
+            None => {
+                // The view may start far inside a tall item.
+                let hidden = (-offset.y - anchor_top).clamp(px(0.), before[anchor]);
+                heights.measure_around(anchor, extent + hidden, &mut measure)
+            }
+        };
+        if fresh {
+            // A search returns to the top.
+            count += heights.measure_around(0, extent, &mut measure);
+        }
+        heights.measure_next(ITEMS_PER_FRAME.saturating_sub(count), &mut measure);
+
+        let result = heights.heights();
+        if !fresh {
+            let moved = (0..anchor).fold(px(0.), |moved, row| moved + result[row] - before[row]);
+            if moved != px(0.) && offset.y < px(0.) && anchor_top > px(0.) {
+                offset.y -= moved;
+                self.scroll_handle.base_handle().set_offset(offset);
+            }
+        }
+        if !heights.is_complete() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        self.item_heights = Some((key, heights));
+        Some(result)
     }
 
     fn render_list_item(
@@ -1294,6 +1517,8 @@ where
                     .on_action(cx.listener(Self::on_action_confirm))
                     .on_action(cx.listener(Self::on_action_select_next))
                     .on_action(cx.listener(Self::on_action_select_prev))
+                    .on_action(cx.listener(Self::on_action_select_first))
+                    .on_action(cx.listener(Self::on_action_select_last))
                     // Registered only for a multiple selection, so these keys
                     // keep propagating from a single-selection list.
                     .when(multiple, |this| {
@@ -1370,6 +1595,18 @@ where
         self.options.hold_items_height = hold;
         self
     }
+
+    /// With a width, size each item to its own content at that width instead
+    /// of the first item's height.
+    ///
+    /// Items near the view are measured first and the rest over the next
+    /// frames. Heights are kept until the number of items, their width or their
+    /// text style changes; report other changes to what the items show with
+    /// [`ListState::invalidate_item_heights`].
+    pub(crate) fn variable_item_width(mut self, width: Option<Pixels>) -> Self {
+        self.options.variable_item_width = width;
+        self
+    }
 }
 
 impl<D> Styled for List<D>
@@ -1419,6 +1656,7 @@ where
 mod measurement_tests {
     use super::*;
     use crate::list::ListItem;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{Element, TestAppContext};
 
     struct Delegate {
@@ -1465,9 +1703,10 @@ mod measurement_tests {
     #[gpui::test]
     fn scroll_bounce_list_accepts_a_reverse_wheel_during_return(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, mut cx) = cx.add_window_view(|window, cx| {
             BounceList(cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx)))
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let state = view.read_with(cx, |view, _| view.0.clone());
         let wheel = |cx: &mut gpui::VisualTestContext, dy| {
@@ -1501,7 +1740,7 @@ mod measurement_tests {
     #[gpui::test]
     fn scrolling_to_the_top_supersedes_a_pending_scroll(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1553,7 +1792,7 @@ mod measurement_tests {
         cx.update(crate::init);
         for (hold, expected_short) in [(false, px(36.)), (true, px(200.))] {
             let height = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
-            let (view, cx) = cx.add_window_view({
+            let (view, mut cx) = cx.add_window_view({
                 let height = height.clone();
                 move |window, cx| HeightProbe {
                     list: cx.new(|cx| ListState::new(Delegate { counts: vec![40] }, window, cx)),
@@ -1561,6 +1800,7 @@ mod measurement_tests {
                     height,
                 }
             });
+            let cx = &mut cx;
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(height.get(), px(200.), "a long list stops at max_h");
 
@@ -1592,7 +1832,7 @@ mod measurement_tests {
         use crate::searchable_list::{SearchableVec, adapter::SearchableListAdapter};
 
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1637,7 +1877,7 @@ mod measurement_tests {
     #[gpui::test]
     fn measures_an_existing_row_when_the_requested_item_is_absent(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1694,7 +1934,7 @@ mod measurement_tests {
     #[gpui::test]
     fn list_state_has_list_role(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1765,7 +2005,7 @@ mod measurement_tests {
     #[gpui::test]
     fn measures_section_chrome_from_a_section_that_renders(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1808,7 +2048,7 @@ mod measurement_tests {
     #[gpui::test]
     fn list_rows_are_numbered_across_sections(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.draw(
             gpui::point(px(0.), px(0.)),
             size(px(300.), px(300.)),
@@ -1837,6 +2077,89 @@ mod measurement_tests {
                 div()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use gpui::TestBackgroundExecutorExt;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::list::ListItem;
+
+    /// Shows the query of the last search that finished.
+    #[derive(Default)]
+    struct SlowSearch {
+        shown: String,
+    }
+
+    impl ListDelegate for SlowSearch {
+        type Item = ListItem;
+
+        fn items_count(&self, _: usize, _: &App) -> usize {
+            1
+        }
+
+        fn perform_search(
+            &mut self,
+            query: &str,
+            _: &mut Window,
+            cx: &mut Context<ListState<Self>>,
+        ) -> Task<()> {
+            let query = query.to_string();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                _ = this.update(cx, |this, _| this.delegate_mut().shown = query);
+            })
+        }
+
+        fn render_item(
+            &mut self,
+            ix: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<ListItem> {
+            Some(ListItem::new(ix.row))
+        }
+
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+    }
+
+    #[gpui::test]
+    fn going_back_to_the_previous_query_searches_it_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let cx = &mut cx.add_empty_window();
+        let list = cx.update(|window, cx| {
+            cx.new(|cx| ListState::new(SlowSearch::default(), window, cx).searchable(true))
+        });
+        let search = |query: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let input = list.read(cx).query_input.clone();
+                input.update(cx, |input, cx| input.replace_all(query, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            list.read_with(cx, |list, _| list.delegate().shown.clone())
+        };
+
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
+
+        // Back to "ru" before the search for "rus" finishes.
+        search("rus", cx);
+        search("ru", cx);
+        assert_eq!(shown(cx), "ru");
     }
 }
 
@@ -1982,11 +2305,11 @@ mod multiple_selection_tests {
     ) -> (
         Entity<ListState<SelectDelegate>>,
         Rc<RefCell<Events>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(crate::init);
         let events = Rc::new(RefCell::new(Events::default()));
-        let (view, cx) = cx.add_window_view({
+        let (view, mut cx) = cx.add_window_view({
             let events = events.clone();
             move |window, cx| {
                 let list = cx.new(|cx| ListState::new(delegate, window, cx).multiple(multiple));
@@ -2014,7 +2337,7 @@ mod multiple_selection_tests {
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let list = view.read_with(cx, |view, _| view.list.clone());
+        let list = view.read_with(&cx, |view, _| view.list.clone());
         (list, events, cx)
     }
 
@@ -2054,7 +2377,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn a_click_selects_without_confirming_and_a_double_click_confirms(cx: &mut TestAppContext) {
-        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let (list, events, mut cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let cx = &mut cx;
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
 
         click(cx, item(0, 1), Modifiers::default(), 1);
@@ -2081,7 +2405,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn ranges_run_across_sections(cx: &mut TestAppContext) {
-        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[2, 0, 3], false), true);
+        let (list, _, mut cx) = open_list(cx, SelectDelegate::new(&[2, 0, 3], false), true);
+        let cx = &mut cx;
 
         click(cx, item(0, 1), Modifiers::default(), 1);
         click(cx, item(2, 1), Modifiers::shift(), 1);
@@ -2121,7 +2446,8 @@ mod multiple_selection_tests {
     #[gpui::test]
     fn keyed_items_keep_their_selection_through_a_search(cx: &mut TestAppContext) {
         // Ids 1..=6 in two sections: [1, 2, 3] and [4, 5, 6].
-        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[3, 3], true), true);
+        let (list, _, mut cx) = open_list(cx, SelectDelegate::new(&[3, 3], true), true);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             list.update(cx, |list, cx| {
                 list.set_selected_indices([item(0, 1), item(1, 0), item(1, 2)], window, cx);
@@ -2138,7 +2464,8 @@ mod multiple_selection_tests {
 
         // Without keys the selection would point at other items, so a
         // search clears it.
-        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[3, 3], false), true);
+        let (list, _, mut cx) = open_list(cx, SelectDelegate::new(&[3, 3], false), true);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             list.update(cx, |list, cx| {
                 list.set_selected_indices([item(0, 1)], window, cx);
@@ -2150,7 +2477,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn selection_events_fire_only_when_the_selection_changes(cx: &mut TestAppContext) {
-        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[5], false), true);
+        let (list, events, mut cx) = open_list(cx, SelectDelegate::new(&[5], false), true);
+        let cx = &mut cx;
 
         click(cx, item(0, 0), Modifiers::default(), 1);
         click(cx, item(0, 0), Modifiers::default(), 1);
@@ -2168,7 +2496,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn a_double_click_confirms_only_that_item_whatever_the_modifiers(cx: &mut TestAppContext) {
-        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let (list, events, mut cx) = open_list(cx, SelectDelegate::new(&[4], false), true);
+        let cx = &mut cx;
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
         let delegate_index = |cx: &mut VisualTestContext| {
             list.read_with(cx, |list, _| list.delegate().selected_index)
@@ -2199,7 +2528,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn a_search_without_keys_also_forgets_the_anchor(cx: &mut TestAppContext) {
-        let (list, _, cx) = open_list(cx, SelectDelegate::new(&[6], false), true);
+        let (list, _, mut cx) = open_list(cx, SelectDelegate::new(&[6], false), true);
+        let cx = &mut cx;
         click(cx, item(0, 4), Modifiers::default(), 1);
         cx.update(|window, cx| list.update(cx, |list, cx| list.set_query("even", window, cx)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2218,7 +2548,8 @@ mod multiple_selection_tests {
 
     #[gpui::test]
     fn a_single_selection_list_still_confirms_on_click(cx: &mut TestAppContext) {
-        let (list, events, cx) = open_list(cx, SelectDelegate::new(&[3], true), false);
+        let (list, events, mut cx) = open_list(cx, SelectDelegate::new(&[3], true), false);
+        let cx = &mut cx;
 
         click(cx, item(0, 2), Modifiers::shift(), 1);
         assert_eq!(events.borrow().confirmed, vec![item(0, 2)]);
@@ -2233,7 +2564,8 @@ mod multiple_selection_tests {
     fn a_disabled_item_is_never_selected(cx: &mut TestAppContext) {
         // Ids start at 1, so id 3 is the third item.
         let delegate = SelectDelegate::new(&[5], false).disabled(&[3]);
-        let (list, events, cx) = open_list(cx, delegate, true);
+        let (list, events, mut cx) = open_list(cx, delegate, true);
+        let cx = &mut cx;
         let act = |cx: &mut VisualTestContext,
                    f: &dyn Fn(
             &mut ListState<SelectDelegate>,
@@ -2288,10 +2620,52 @@ mod multiple_selection_tests {
         assert!(selected(cx, &list).is_empty(), "nor can code select it");
     }
 
+    /// Home and End go to the first and last items that can be selected,
+    /// across sections, as in a list box.
+    #[gpui::test]
+    fn home_and_end_select_the_first_and_last_enabled_items(cx: &mut TestAppContext) {
+        // Ids 1 and 2 are in the first section, 3 to 5 in the last.
+        let delegate = SelectDelegate::new(&[2, 0, 3], false).disabled(&[1, 5]);
+        let (list, _, mut cx) = open_list(cx, delegate, false);
+        let cx = &mut cx;
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx, &list), vec![item(0, 1)]);
+        cx.simulate_keystrokes("down end");
+        assert_eq!(selected(cx, &list), vec![item(2, 1)]);
+    }
+
+    #[gpui::test]
+    fn a_search_highlights_the_first_enabled_match(cx: &mut TestAppContext) {
+        // Ids 1 and 2 are in the first section, 3 to 6 in the last.
+        let delegate = SelectDelegate::new(&[2, 4], false).disabled(&[2, 4]);
+        let (list, events, mut cx) = open_list(cx, delegate, false);
+        let cx = &mut cx;
+        let mut search = |query: &str| {
+            cx.update(|window, cx| {
+                list.update(cx, |list, cx| list.set_query(query, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            list.read_with(cx, |list, _| list.selected_index())
+        };
+
+        // Of the matches 2, 4 and 6, the first two are disabled.
+        assert_eq!(search("even"), Some(item(1, 1)));
+
+        cx.update(|window, cx| list.update(cx, |list, cx| list.focus(window, cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().confirmed, vec![item(1, 1)]);
+    }
+
     #[gpui::test]
     fn clicking_a_disabled_item_does_nothing(cx: &mut TestAppContext) {
         let delegate = SelectDelegate::new(&[3], false).disabled(&[2]);
-        let (list, events, cx) = open_list(cx, delegate, true);
+        let (list, events, mut cx) = open_list(cx, delegate, true);
+        let cx = &mut cx;
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
 
         click(cx, item(0, 0), Modifiers::default(), 1);

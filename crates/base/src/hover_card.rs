@@ -292,6 +292,7 @@ impl RenderOnce for HoverCard {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::cell::RefCell;
 
     use gpui::{Context, Render, TestAppContext, point, px};
@@ -337,7 +338,8 @@ mod tests {
     #[gpui::test]
     fn public_hover_card_owns_delayed_open_and_close(cx: &mut TestAppContext) {
         let delay = Duration::from_millis(100);
-        let (_, cx) = cx.add_window_view(|_, _| Harness::default());
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness::default());
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
@@ -360,13 +362,14 @@ mod tests {
     fn public_hover_card_reports_each_open_change(cx: &mut TestAppContext) {
         let delay = Duration::from_millis(100);
         let open_changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let open_changes = open_changes.clone();
             move |_, _| Harness {
                 open_changes,
                 ..Default::default()
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
@@ -389,13 +392,14 @@ mod tests {
     #[gpui::test]
     fn tap_card_ignores_hover_and_toggles_and_dismisses(cx: &mut TestAppContext) {
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| Harness {
                 tap_to_open: true,
                 open_changes: changes,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, Default::default());
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -438,13 +442,14 @@ mod tests {
     #[gpui::test]
     fn tap_card_closes_on_a_press_outside(cx: &mut TestAppContext) {
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| Harness {
                 tap_to_open: true,
                 open_changes: changes,
             }
         });
+        let cx = &mut cx;
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);

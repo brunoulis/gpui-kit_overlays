@@ -12,6 +12,7 @@
 //! They run against whichever engine is enabled, because the invariant belongs
 //! to the runtime rather than to QuickJS.
 
+use gpui::TestBackgroundExecutorExt;
 use std::ops::Deref;
 
 use crate::{
@@ -221,6 +222,7 @@ fn shell_root_reuses_a_clean_views_materialized_subtree(cx: &mut TestAppContext)
         })
     });
 
+    context.run_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
     let first = runtime.metrics().read();
     let started = std::time::Instant::now();
@@ -972,6 +974,7 @@ fn spinner_cost(cx: &mut TestAppContext, source: &str, step_ms: u64) -> SpinnerC
         let redraws = redraws.clone();
         cx.observe(&root, move |_, _| redraws.set(redraws.get() + 1))
     });
+    context.run_frame();
     context.update(|window, cx| window.draw(cx).clear(cx));
     context.run_until_parked();
     // The toast clock wakes the root on its own; count only what the

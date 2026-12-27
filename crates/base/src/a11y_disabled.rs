@@ -271,10 +271,11 @@ mod tests {
     #[gpui::test]
     fn a_disabled_control_marks_its_node_disabled(cx: &mut TestAppContext) {
         let captured: Captured = Arc::default();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let captured = captured.clone();
             move |_, _| Probe { captured }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let nodes = captured.lock().unwrap();
@@ -306,7 +307,8 @@ mod tests {
     #[gpui::test]
     fn the_test_support_snapshot_sees_the_flag(cx: &mut TestAppContext) {
         for disabled in [false, true] {
-            let (_, cx) = cx.add_window_view(move |_, _| Observed { disabled });
+            let (_, mut cx) = cx.add_window_view(move |_, _| Observed { disabled });
+            let cx = &mut cx;
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let snapshot = crate::test_support::find(window, &[], &"switch".into())

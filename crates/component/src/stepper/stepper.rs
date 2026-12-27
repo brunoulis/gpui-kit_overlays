@@ -173,10 +173,11 @@ mod tests {
     fn a_stepper_is_a_list(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let facts = Rc::new(std::cell::RefCell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let facts = facts.clone();
             move |_, _| Probe { facts }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let (role, size_of_set) = facts

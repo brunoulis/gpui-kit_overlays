@@ -21,7 +21,8 @@ impl Render for PrepaintHarness {
 fn prepaint_callback_observes_the_parent_bounds(cx: &mut TestAppContext) {
     let captured = Rc::new(RefCell::new(None));
     let result = captured.clone();
-    let (_, cx) = cx.add_window_view(move |_, _| PrepaintHarness { captured });
+    let (_, mut cx) = cx.add_window_view(move |_, _| PrepaintHarness { captured });
+    let cx = &mut cx;
 
     cx.update(|window, cx| window.draw(cx).clear(cx));
 

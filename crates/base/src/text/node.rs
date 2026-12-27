@@ -34,7 +34,7 @@ use crate::{
 };
 
 use super::{
-    SelectionFormat, TextViewStyle,
+    ImageSourceFn, SelectionFormat, TextViewStyle,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -303,6 +303,9 @@ struct CustomBlockElement {
     /// A pending reveal of this block, when it is inside a block surface and
     /// so has no row of its own to scroll to.
     reveal: Option<RevealAt>,
+    /// Records this block's layout so synchronous measurement can tell whether
+    /// a zero-height block has to drop its gap below.
+    measure_sink: Option<Arc<MeasurementSink>>,
 }
 
 impl Element for CustomBlockElement {
@@ -324,7 +327,11 @@ impl Element for CustomBlockElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.content.request_layout(window, cx), ())
+        let layout_id = self.content.request_layout(window, cx);
+        if let Some(sink) = &self.measure_sink {
+            sink.record_layout(self.state.clone(), layout_id);
+        }
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -471,6 +478,41 @@ enum BlockTextKind {
     /// Like `Selected`, but reconstructs Markdown source for the selection
     /// instead of the rendered plain text.
     SelectedSource,
+}
+
+struct MeasuredBlock {
+    layout_id: LayoutId,
+    state: BlockState,
+}
+
+/// Records the custom block layouts of one measurement pass; see
+/// [`MeasurementSink::update_emptiness`].
+#[derive(Default)]
+pub(crate) struct MeasurementSink {
+    layouts: Mutex<Vec<MeasuredBlock>>,
+}
+
+impl MeasurementSink {
+    fn record_layout(&self, state: BlockState, layout_id: LayoutId) {
+        if let Ok(mut layouts) = self.layouts.lock() {
+            layouts.push(MeasuredBlock { layout_id, state });
+        }
+    }
+
+    /// Records on each laid-out block's state whether it drew nothing, and
+    /// answers whether any block's emptiness changed — the next pass lays out
+    /// again with the gaps those blocks now choose.
+    pub(crate) fn update_emptiness(&self, window: &mut Window) -> bool {
+        let Ok(layouts) = self.layouts.lock() else {
+            return false;
+        };
+        let mut changed = false;
+        for block in layouts.iter() {
+            let is_empty = window.layout_bounds(block.layout_id).size.height <= Pixels::ZERO;
+            changed |= block.state.set_empty(is_empty);
+        }
+        changed
+    }
 }
 
 impl BlockNode {
@@ -678,7 +720,7 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -690,7 +732,7 @@ impl BlockNode {
                 }
             }
             BlockNode::Surface { name, children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = Self::quoted_children_text(children, kind);
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Quoted under its marker, as a blockquote's selection is
                     // quoted, so that it round-trips as the same surface.
@@ -778,6 +820,21 @@ impl BlockNode {
         }
 
         text
+    }
+
+    /// The text of the blocks inside a quote. Selected source keeps the blank
+    /// line between blocks, without which Markdown joins two paragraphs.
+    fn quoted_children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
+        if !matches!(kind, BlockTextKind::SelectedSource) {
+            return Self::children_text(children, kind);
+        }
+        children
+            .iter()
+            .map(|child| child.text_by_kind(kind))
+            .map(|text| text.trim_end_matches('\n').to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Synchronously clear the selection stored in every inline state.
@@ -1173,17 +1230,35 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
         .lock()
         .map(|state| state.text.clone())
         .unwrap_or_default();
-    // Rekeying creates a new rendered identity. Do not mutate the state of
-    // another AST clone (or carry its transient selection into this instance).
-    *state = Arc::new(Mutex::new(InlineState {
-        text,
-        editor_key: Some(key),
-        selection_rows: None,
-        cleanup_senders: Vec::new(),
-        hovered_link: None,
-        selection: None,
-        link_focus: Vec::new(),
-    }));
+    // Rekeying gives this clone a fresh identity without mutating other clones.
+    let mut fresh = InlineState::default();
+    fresh.text = text;
+    fresh.editor_key = Some(key);
+    *state = Arc::new(Mutex::new(fresh));
+}
+
+/// The length of the longest run of backticks in `code`.
+fn longest_backtick_run(code: &str) -> usize {
+    code.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// `code` between backticks: more of them than any run inside it, which would
+/// end the span early, and padded when it starts or ends with one.
+fn code_span(code: &str) -> String {
+    let delimiter = "`".repeat(longest_backtick_run(code) + 1);
+    let padding = if code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{delimiter}{padding}{code}{padding}{delimiter}")
+}
+
+/// `code` in a fenced block, with a fence longer than any run of backticks
+/// inside it.
+fn fenced_code(lang: &str, code: &str) -> String {
+    let fence = "`".repeat((longest_backtick_run(code) + 1).max(3));
+    format!("{fence}{lang}\n{code}\n{fence}")
 }
 
 /// Wrap `text` with the Markdown syntax implied by `mark`.
@@ -1199,7 +1274,7 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
 
     let mut out = text.to_string();
     if mark.code {
-        out = format!("`{}`", out);
+        out = code_span(&out);
     }
     if mark.italic {
         out = format!("*{}*", out);
@@ -1525,7 +1600,7 @@ fn table_selected_source(table: &Table) -> String {
         let cells: Vec<String> = row
             .children
             .iter()
-            .map(|cell| cell_source(cell).trim().to_string())
+            .map(|cell| cell_source(cell).trim().replace('|', "\\|"))
             .collect();
         lines.push(format!("| {} |", cells.join(" | ")));
 
@@ -1754,11 +1829,6 @@ impl InlineNode {
 pub struct Paragraph {
     pub(super) span: Option<Span>,
     pub(super) children: Vec<InlineNode>,
-    /// The link references in this paragraph, used for reference links.
-    ///
-    /// The key is the identifier, the value is the url.
-    pub(super) link_refs: HashMap<SharedString, SharedString>,
-
     pub(crate) state: Arc<Mutex<InlineState>>,
     /// What the render paths derive from `children`, kept between frames;
     /// see [`ParagraphRender`] and [`FlowRender`].
@@ -1885,8 +1955,8 @@ impl RenderStyle {
     fn new(node_cx: &NodeContext, cx: &App) -> Self {
         let theme = cx.theme();
         Self {
-            style: node_cx.style.clone(),
-            mono_font: theme.tokens.typography.mono,
+            style: node_cx.render.style.clone(),
+            mono_font: theme.tokens.typography.mono.clone(),
             background: theme.tokens.colors.background,
         }
     }
@@ -1895,7 +1965,7 @@ impl RenderStyle {
     /// `node_cx` as it is.
     fn is_current(&self, node_cx: &NodeContext, cx: &App) -> bool {
         let theme = cx.theme();
-        (Arc::ptr_eq(&self.style, &node_cx.style) || *self.style == *node_cx.style)
+        (Arc::ptr_eq(&self.style, &node_cx.render.style) || *self.style == *node_cx.render.style)
             && self.mono_font == theme.tokens.typography.mono
             && self.background == theme.tokens.colors.background
     }
@@ -1903,9 +1973,7 @@ impl RenderStyle {
 
 impl PartialEq for Paragraph {
     fn eq(&self, other: &Self) -> bool {
-        self.span == other.span
-            && self.children == other.children
-            && self.link_refs == other.link_refs
+        self.span == other.span && self.children == other.children
     }
 }
 
@@ -1914,7 +1982,6 @@ impl Paragraph {
         Self {
             span: None,
             children: vec![InlineNode::new(&text)],
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -1967,8 +2034,8 @@ impl Paragraph {
                 if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
                     if link.is_some() {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        highlight.style.color = Some(node_cx.render.style.link());
+                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
                     }
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
@@ -2582,7 +2649,6 @@ impl Paragraph {
             Paragraph {
                 span: None,
                 children: vec![],
-                link_refs: Default::default(),
                 state: Arc::new(Mutex::new(InlineState::default())),
                 render_cache: ParagraphRenderCache::default(),
             },
@@ -2642,14 +2708,6 @@ impl Paragraph {
                 .all(|node| node.text.is_empty() && node.image.is_none())
     }
 
-    /// Return length of children text.
-    pub(crate) fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| node.text.len())
-            .sum::<usize>()
-    }
-
     pub(crate) fn merge(&mut self, other: Self) {
         self.children.extend(other.children);
         self.invalidate_render_cache();
@@ -2668,6 +2726,8 @@ pub struct CodeBlock {
     pub span: Option<Span>,
 }
 
+/// Cached highlight styles for a code block, keyed by the highlighter that
+/// produced them.
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
@@ -2835,7 +2895,7 @@ impl CodeBlock {
         // Trim trailing newlines so the closing fence sits on its own line
         // directly after the last code line (no blank line before it).
         let code = code.trim_end_matches('\n');
-        format!("```{}\n{}\n```", lang, code)
+        fenced_code(&lang, code)
     }
 
     pub(super) fn text(&self) -> String {
@@ -2867,7 +2927,7 @@ impl CodeBlock {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
         // The language sits quietly in the top-right corner, where custom
         // actions go instead when the caller provides them; the top padding
@@ -2875,13 +2935,13 @@ impl CodeBlock {
         // the scrolled content so it holds its corner.
         let lang_label = self
             .lang()
-            .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
+            .filter(|lang| !lang.is_empty() && node_cx.render.code_block_actions.is_none())
             .map(|lang| {
                 div()
                     .absolute()
                     .top(px(7.))
                     .right_3()
-                    .font_family(cx.theme().tokens.typography.sans)
+                    .font_family(cx.theme().tokens.typography.sans.clone())
                     .text_size(cx.theme().tokens.typography.xs.size)
                     .line_height(px(16.))
                     .text_color(style.muted_foreground())
@@ -2895,6 +2955,7 @@ impl CodeBlock {
             vec![],
             fade_highlights(
                 node_cx
+                    .render
                     .code_block_highlighter
                     .as_ref()
                     .map(|highlighter| self.highlighted_styles(highlighter))
@@ -2926,7 +2987,7 @@ impl CodeBlock {
             .bg(style.code_background())
             .border_1()
             .border_color(style.border())
-            .font_family(cx.theme().tokens.typography.mono)
+            .font_family(cx.theme().tokens.typography.mono.clone())
             .text_size(cx.theme().tokens.typography.mono_md.size)
             .line_height(relative(1.6))
             .relative()
@@ -2937,7 +2998,7 @@ impl CodeBlock {
             } else {
                 code.into_any_element()
             });
-        let actions = node_cx.code_block_actions.clone().map(|actions| {
+        let actions = node_cx.render.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
                 .absolute()
@@ -2951,14 +3012,12 @@ impl CodeBlock {
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
         let block = if scroll_x || scroll_y {
-            let scroll_handle = window
-                .use_keyed_state(
-                    block_element_id("codeblock-scroll", self.span, options.ix),
-                    cx,
-                    |_, _| ScrollHandle::default(),
-                )
-                .read(cx)
-                .clone();
+            let scroll_handle = scroll_handle_for(
+                block_element_id("codeblock-scroll", self.span, options.ix),
+                node_cx,
+                window,
+                cx,
+            );
             // Scroll mode is opted in by setting `style.code_block`'s
             // `overflow.x` or `overflow.y` to `Overflow::Scroll`.
             // The masks consume the wheel in the capture phase, so an ancestor
@@ -3021,26 +3080,59 @@ impl CodeBlock {
     }
 }
 
+/// Render configuration that decides how a document lays out, shared by the
+/// live view and synchronous measurement so a new layout-affecting setting has
+/// one definition.
+#[derive(Default, Clone)]
+pub(crate) struct DocumentRenderConfig {
+    pub(crate) style: Arc<TextViewStyle>,
+    /// Draws each code block's corner actions; `None` shows the language there.
+    /// Measurement substitutes a hook that draws nothing, keeping the corner
+    /// reserved without running the application's renderer.
+    pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    /// Draws the action row below each table. That row is part of the
+    /// layout, so synchronous measurement runs it too.
+    pub(crate) table_actions: Option<Arc<TableActionsFn>>,
+    pub(crate) image_source: Option<Arc<ImageSourceFn>>,
+}
+
+impl DocumentRenderConfig {
+    /// The render context for this configuration, with the per-frame fields
+    /// left at their defaults.
+    pub(super) fn to_node_context(
+        &self,
+        markdown_extensions: Arc<MarkdownExtensions>,
+    ) -> NodeContext {
+        NodeContext {
+            markdown_extensions,
+            render: self.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// A context for rendering nodes, contains link references.
 #[derive(Default, Clone)]
 pub(crate) struct NodeContext {
     /// The byte offset of the node in the original markdown text.
     /// Used for incremental updates.
     pub(crate) offset: usize,
-    pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    /// The document's link definitions, shared with the parsed document that
+    /// holds them; `None` when it defines none, so building a context every
+    /// frame does not allocate.
+    pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
     /// The footnotes of the Markdown document being parsed; empty otherwise.
     pub(crate) footnotes: super::format::markdown::Footnotes,
-    pub(crate) style: Arc<TextViewStyle>,
-    pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
-    pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
-    pub(crate) table_actions: Option<Arc<TableActionsFn>>,
-    pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
+    pub(crate) render: DocumentRenderConfig,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     /// Replaces each link before it is drawn; links are kept as written when
     /// `None`.
     pub(crate) link_hook: Option<Arc<LinkFn>>,
     pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
+    /// Custom blocks of a synchronous measurement; see [`MeasurementSink`].
+    pub(crate) measure: Option<Arc<MeasurementSink>>,
     /// This frame's streamed fade-in, when any text is still fading.
     pub(crate) stream_fade: Option<Arc<StreamFadeFrame>>,
     /// The application's range highlights, when there are any.
@@ -3062,7 +3154,7 @@ impl NodeContext {
         let resolved = link
             .identifier
             .as_ref()
-            .and_then(|identifier| self.link_refs.get(identifier))
+            .and_then(|identifier| self.link_refs.as_ref()?.get(identifier))
             .unwrap_or(link);
         let Some(hook) = &self.link_hook else {
             return Some(resolved.clone());
@@ -3087,14 +3179,21 @@ impl NodeContext {
     }
 
     fn image_source(&self, image: &ImageNode) -> ImageSource {
-        match &self.image_source {
-            Some(resolve) => resolve(&image.url),
-            None => image.source(),
+        let Some(resolve) = &self.render.image_source else {
+            return image.source();
+        };
+        match resolve(&image.url) {
+            // The document's own URL, returned as it came, is the default
+            // source: a `data:` URL is still decoded in place, which GPUI's
+            // resource loader cannot do.
+            ImageSource::Resource(gpui::Resource::Uri(uri)) if uri == image.url => image.source(),
+            source => source,
         }
     }
 
+    /// Records a reference-link definition for [`Self::link`] to resolve.
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
-        self.link_refs.insert(identifier, link);
+        Arc::make_mut(self.link_refs.get_or_insert_with(Default::default)).insert(identifier, link);
     }
 
     /// The fade ranges of the text leaf `key`, in its rendered byte space.
@@ -3123,9 +3222,10 @@ impl NodeContext {
 
 impl PartialEq for NodeContext {
     fn eq(&self, other: &Self) -> bool {
-        self.link_refs == other.link_refs && self.style == other.style
-        // Note: code_block_actions, table_actions and markdown_extensions are
-        // intentionally not compared (closures can't be compared)
+        self.link_refs == other.link_refs && self.render.style == other.render.style
+        // Note: render.code_block_actions, render.table_actions,
+        // render.image_source, markdown_extensions and the measurement fields
+        // are intentionally not compared (closures can't be compared)
     }
 }
 
@@ -3156,7 +3256,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
-        highlight = highlight.highlight(node_cx.style.strong_highlight());
+        highlight = highlight.highlight(node_cx.render.style.strong_highlight());
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3175,8 +3275,8 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
     }
     let mut font_family = None;
     if mark.code {
-        highlight = highlight.highlight(node_cx.style.inline_code_highlight());
-        let style = node_cx.style.inline_code_style();
+        highlight = highlight.highlight(node_cx.render.style.inline_code_highlight());
+        let style = node_cx.render.style.inline_code_style();
         highlight = highlight.highlight(HighlightStyle {
             color: style.text.color,
             font_weight: style.text.font_weight,
@@ -3190,7 +3290,7 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
                 .text
                 .font_family
                 .clone()
-                .unwrap_or_else(|| cx.theme().tokens.typography.mono),
+                .unwrap_or_else(|| cx.theme().tokens.typography.mono.clone()),
         );
     }
     if let Some(color) = mark.highlight {
@@ -3219,7 +3319,9 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
         style: highlight,
         font_family,
         font_size_scale,
-        code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
+        code_style: mark
+            .code
+            .then(|| node_cx.render.style.inline_code_style().clone()),
         baseline_shift_em,
     }
 }
@@ -3412,8 +3514,8 @@ impl Paragraph {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
                         object_link = Some(link);
-                        object_style.color = Some(node_cx.style.link());
-                        object_style.underline = Some(link_underline(&node_cx.style));
+                        object_style.color = Some(node_cx.render.style.link());
+                        object_style.underline = Some(link_underline(&node_cx.render.style));
                     }
                 }
                 let rendered_node = node.clone();
@@ -3534,8 +3636,8 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        highlight.style.color = Some(node_cx.render.style.link());
+                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3570,6 +3672,25 @@ impl Paragraph {
 /// their siblings: unique among them, though not across nesting levels.
 fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
+}
+
+/// The scroll handle of a block that scrolls its overflow.
+///
+/// Measurement never paints or scrolls, so it gets a handle of its own rather
+/// than registering keyed window state and an observer on the measuring view.
+fn scroll_handle_for(
+    key: ElementId,
+    node_cx: &NodeContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollHandle {
+    if node_cx.measure.is_some() {
+        return ScrollHandle::default();
+    }
+    window
+        .use_keyed_state(key, cx, |_, _| ScrollHandle::default())
+        .read(cx)
+        .clone()
 }
 
 /// A link's underline: a hairline in a translucent link color, so a run of
@@ -3617,10 +3738,16 @@ const HEADING_BOTTOM_GAP: f32 = 0.35;
 /// The size a heading renders at, including one a caller's heading
 /// refinement pins, which its gaps follow.
 fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
-    node_cx.style.heading(level).text.font_size.map_or_else(
-        || body_font_size(node_cx, window) * heading_metrics(level).0,
-        |size| size.to_pixels(window.rem_size()),
-    )
+    node_cx
+        .render
+        .style
+        .heading(level)
+        .text
+        .font_size
+        .map_or_else(
+            || body_font_size(node_cx, window) * heading_metrics(level).0,
+            |size| size.to_pixels(window.rem_size()),
+        )
 }
 
 /// The room above and below a horizontal rule.
@@ -3701,11 +3828,11 @@ fn measure_table_columns(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<f32> {
-    let text_styles = TableTextStyles::new(&node_cx.style, window);
+    let text_styles = TableTextStyles::new(&node_cx.render.style, window);
     let rem_size = window.rem_size();
-    let mono_family = cx.theme().tokens.typography.mono;
-    let inline_code = node_cx.style.inline_code_highlight();
-    let strong = node_cx.style.strong_highlight();
+    let mono_family = cx.theme().tokens.typography.mono.clone();
+    let inline_code = node_cx.render.style.inline_code_highlight();
+    let strong = node_cx.render.style.strong_highlight();
     let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
         cache
             .as_ref()
@@ -3848,66 +3975,18 @@ fn measure_table_text_columns(
 
 impl Paragraph {
     fn to_markdown(&self) -> String {
-        if self.children.iter().any(|node| node.custom.is_some()) {
-            let mut source = MarkdownSource::default();
-            for node in &self.children {
-                if node.custom.is_some() {
-                    source.push_object(node);
-                } else {
-                    source.push_text(&node.text, &node.marks, 0..node.text.len());
-                    if let Some(image) = &node.image {
-                        source.push_str(&image_markdown(image));
-                    }
+        let mut source = MarkdownSource::default();
+        for node in &self.children {
+            if node.custom.is_some() {
+                source.push_object(node);
+            } else {
+                source.push_text(&node.text, &node.marks, 0..node.text.len());
+                if let Some(image) = &node.image {
+                    source.push_str(&image_markdown(image));
                 }
             }
-            let mut text = source.finish();
-            text.push_str("\n\n");
-            return text;
         }
-        let mut text = self
-            .children
-            .iter()
-            .map(|text_node| {
-                let mut text = text_node.text.to_string();
-                for (range, style) in &text_node.marks {
-                    if style.bold {
-                        text = format!("**{}**", &text_node.text[range.clone()]);
-                    }
-                    if style.italic {
-                        text = format!("*{}*", &text_node.text[range.clone()]);
-                    }
-                    if style.strikethrough {
-                        text = format!("~~{}~~", &text_node.text[range.clone()]);
-                    }
-                    if style.code {
-                        text = format!("`{}`", &text_node.text[range.clone()]);
-                    }
-                    if style.highlight.is_some() {
-                        text = format!("=={}==", &text_node.text[range.clone()]);
-                    }
-                    if style.script.is_some() {
-                        text = wrap_with_mark(&text_node.text[range.clone()], style);
-                        continue;
-                    }
-                    if let Some(link) = &style.link {
-                        text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
-                    }
-                }
-
-                if let Some(image) = &text_node.image {
-                    let alt = image.alt.clone().unwrap_or_default();
-                    let title = image
-                        .title
-                        .clone()
-                        .map_or(String::new(), |t| format!(" \"{}\"", t));
-                    text.push_str(&format!("![{}]({}{})", alt, image.url, title))
-                }
-
-                text
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
+        let mut text = source.finish();
         text.push_str("\n\n");
         text
     }
@@ -3990,11 +4069,8 @@ impl BlockNode {
                 )
             }
             BlockNode::CodeBlock(code_block) => {
-                format!(
-                    "```{}\n{}\n```",
-                    code_block.lang.clone().unwrap_or_default(),
-                    code_block.code()
-                )
+                let lang = code_block.lang.clone().unwrap_or_default();
+                fenced_code(&lang, &code_block.code())
             }
             BlockNode::Table(table) => table.to_markdown(),
             BlockNode::Break { html, .. } => {
@@ -4175,6 +4251,20 @@ impl BlockNode {
                     .children({
                         let mut items: Vec<Div> = Vec::with_capacity(children.len());
 
+                        // An item without content still shows its marker.
+                        if children.is_empty() {
+                            items.push(Self::render_list_item_row(
+                                div().into_any_element(),
+                                ix,
+                                options,
+                                *checked,
+                                task_toggle.clone(),
+                                &node_cx.render.style,
+                                window.line_height(),
+                                indent,
+                            ));
+                        }
+
                         for (child_ix, child) in children.iter().enumerate() {
                             match child {
                                 BlockNode::Paragraph { .. } => {
@@ -4236,7 +4326,7 @@ impl BlockNode {
                                         options,
                                         *checked,
                                         task_toggle.clone(),
-                                        &node_cx.style,
+                                        &node_cx.render.style,
                                         window.line_height(),
                                         indent,
                                     ));
@@ -4281,7 +4371,7 @@ impl BlockNode {
                                             options,
                                             *checked,
                                             task_toggle.clone(),
-                                            &node_cx.style,
+                                            &node_cx.render.style,
                                             window.line_height(),
                                             indent,
                                         ));
@@ -4357,7 +4447,7 @@ impl BlockNode {
             _ => return div().into_any_element(),
         };
 
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let col_count = table
             .children
             .iter()
@@ -4414,14 +4504,12 @@ impl BlockNode {
             .border_color(style.border())
             .refine_style(style.table());
         let body = if scroll {
-            let scroll_handle = window
-                .use_keyed_state(
-                    block_element_id("table-scroll", table.span, options.ix),
-                    cx,
-                    |_, _| ScrollHandle::default(),
-                )
-                .read(cx)
-                .clone();
+            let scroll_handle = scroll_handle_for(
+                block_element_id("table-scroll", table.span, options.ix),
+                node_cx,
+                window,
+                cx,
+            );
             let min_total_w = columns
                 .iter()
                 .map(|column| column.min + column.divider)
@@ -4470,7 +4558,7 @@ impl BlockNode {
             // backgrounds of the action buttons off the table border, and the
             // id scopes the caller's element ids per table, so plain ids like
             // `"copy"` don't collide across tables (same as code blocks).
-            .children(node_cx.table_actions.clone().map(|f| {
+            .children(node_cx.render.table_actions.clone().map(|f| {
                 div()
                     .id(block_element_id("table-actions", table.span, options.ix))
                     .mt_1()
@@ -4532,7 +4620,7 @@ impl BlockNode {
         const CELL_GROW: f32 = 1e6;
         const SLACK_GROW: f32 = 1.0;
 
-        let style = &node_cx.style;
+        let style = &node_cx.render.style;
         let col_count = columns.len();
         let total_w = columns.iter().map(|column| column.max).sum::<f32>().max(1.);
         // The slack is part of the column, so it carries the cell's fill and
@@ -4655,7 +4743,7 @@ impl BlockNode {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let mb = block_gap(&options, &node_cx.style);
+        let mb = block_gap(&options, &node_cx.render.style);
 
         match self {
             BlockNode::Root {
@@ -4705,7 +4793,7 @@ impl BlockNode {
                 span,
             } => {
                 let (_, line_height, section_gap) = heading_metrics(*level);
-                let refinement = node_cx.style.heading(*level);
+                let refinement = node_cx.render.style.heading(*level);
                 let text_size = heading_size(*level, node_cx, window);
                 // The previous block already leaves a gap below itself, so
                 // only the rest of the section gap is added here -- the two
@@ -4721,7 +4809,11 @@ impl BlockNode {
                             - rule_space(body_font_size(node_cx, window)))
                         .max(px(0.)),
                         PrevBlock::Other => (text_size * section_gap
-                            - node_cx.style.paragraph_gap().to_pixels(window.rem_size()))
+                            - node_cx
+                                .render
+                                .style
+                                .paragraph_gap()
+                                .to_pixels(window.rem_size()))
                         .max(px(0.)),
                     }
                 };
@@ -4739,7 +4831,7 @@ impl BlockNode {
                     .line_height(relative(line_height))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(*level >= 6, |this| {
-                        this.text_color(node_cx.style.muted_foreground())
+                        this.text_color(node_cx.render.style.muted_foreground())
                     })
                     .refine_style(&refinement)
                     .child(children.render(
@@ -4753,11 +4845,11 @@ impl BlockNode {
             BlockNode::Blockquote { children, .. } => gapped(
                 div()
                     .w_full()
-                    .text_color(node_cx.style.muted_foreground())
+                    .text_color(node_cx.render.style.muted_foreground())
                     .border_l_2()
-                    .border_color(node_cx.style.border())
+                    .border_color(node_cx.render.style.border())
                     .pl(body_font_size(node_cx, window) * 0.9)
-                    .refine_style(node_cx.style.blockquote_style())
+                    .refine_style(node_cx.render.style.blockquote_style())
                     // Nested tables measure while rendering, before this div applies its text style.
                     .children({
                         let children_len = children.len();
@@ -4765,7 +4857,7 @@ impl BlockNode {
                             let is_last = index == children_len - 1;
                             let (is_first, prev) = flow_position(children, index);
                             window.with_text_style(
-                                Some(node_cx.style.blockquote_style().text.clone()),
+                                Some(node_cx.render.style.blockquote_style().text.clone()),
                                 |window| {
                                     c.render_block(
                                         NodeRenderOptions {
@@ -4873,9 +4965,10 @@ impl BlockNode {
 
                 let mb = if state.is_empty() { rems(0.) } else { mb };
                 let mut block = div().pb(mb);
-                if let Some(style) = node_cx.style.block_style(node.name()) {
+                if let Some(style) = node_cx.render.style.block_style(node.name()) {
                     block = block.refine_style(style);
                 }
+                let measure_sink = node_cx.measure.clone();
                 block
                     .child(CustomBlockElement {
                         content: inner,
@@ -4885,6 +4978,7 @@ impl BlockNode {
                             0,
                             1,
                         ),
+                        measure_sink,
                     })
                     .into_any_element()
             }
@@ -4918,16 +5012,18 @@ impl BlockNode {
                         PrevBlock::Heading(level) => {
                             heading_size(level, node_cx, window) * HEADING_BOTTOM_GAP
                         }
-                        PrevBlock::Other => {
-                            node_cx.style.paragraph_gap().to_pixels(window.rem_size())
-                        }
+                        PrevBlock::Other => node_cx
+                            .render
+                            .style
+                            .paragraph_gap()
+                            .to_pixels(window.rem_size()),
                     };
                     (space - above).max(px(0.))
                 };
                 div()
                     .pt(top)
                     .when(!options.is_last, |this| this.pb(space))
-                    .child(div().bg(node_cx.style.border()).h(px(1.)))
+                    .child(div().bg(node_cx.render.style.border()).h(px(1.)))
                     .into_any_element()
             }
             BlockNode::Break { .. } => div().into_any_element(),
@@ -4949,327 +5045,340 @@ mod tests {
 
     #[test]
     fn strong_highlight_follows_the_style() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let strong = gpui::red();
-            let link = LinkMark {
-                url: "https://example.com".into(),
-                ..Default::default()
-            };
-            let paragraph = Paragraph {
-                children: vec![InlineNode::new("ab").marks(vec![
-                    (0..1, TextMark::default().bold()),
-                    (1..2, TextMark::default().bold().link(link)),
-                ])],
-                ..Default::default()
-            };
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let strong = gpui::red();
+                let link = LinkMark {
+                    url: "https://example.com".into(),
+                    ..Default::default()
+                };
+                let paragraph = Paragraph {
+                    children: vec![InlineNode::new("ab").marks(vec![
+                        (0..1, TextMark::default().bold()),
+                        (1..2, TextMark::default().bold().link(link)),
+                    ])],
+                    ..Default::default()
+                };
 
-            let style = TextViewStyle::default().with_strong(HighlightStyle {
-                color: Some(strong),
-                ..Default::default()
-            });
-            let link_color = style.link();
-            let styled = NodeContext {
-                style: Arc::new(style),
-                ..Default::default()
-            };
-            let (_, highlights, _) = paragraph.plain_render(&styled, cx);
-            assert_eq!(highlights[0].1.style.color, Some(strong));
-            // Bold link keeps the link color.
-            assert_eq!(highlights[1].1.style.color, Some(link_color));
+                let style = TextViewStyle::default().with_strong(HighlightStyle {
+                    color: Some(strong),
+                    ..Default::default()
+                });
+                let link_color = style.link();
+                let styled = NodeContext {
+                    render: DocumentRenderConfig {
+                        style: Arc::new(style),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let (_, highlights, _) = paragraph.plain_render(&styled, cx);
+                assert_eq!(highlights[0].1.style.color, Some(strong));
+                // Bold link keeps the link color.
+                assert_eq!(highlights[1].1.style.color, Some(link_color));
 
-            // Unset, strong text keeps the surrounding color.
-            let (_, highlights, _) = paragraph.plain_render(&NodeContext::default(), cx);
-            assert_eq!(highlights[0].1.style.color, None);
-        });
+                // Unset, strong text keeps the surrounding color.
+                let (_, highlights, _) = paragraph.plain_render(&NodeContext::default(), cx);
+                assert_eq!(highlights[0].1.style.color, None);
+            })
+            .unwrap();
     }
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let context = NodeContext::default();
-            let link = LinkMark {
-                url: "https://example.com".into(),
-                ..Default::default()
-            };
-            let paragraph = Paragraph {
-                children: vec![
-                    InlineNode::new("a中😀").marks(vec![
-                        (0..8, TextMark::default().bold()),
-                        (1..8, TextMark::default().italic()),
-                        (4..8, TextMark::default().code()),
-                    ]),
-                    InlineNode::new("文b").marks(vec![
-                        (0..4, TextMark::default().link(link.clone())),
-                        (0..3, TextMark::default().bold()),
-                    ]),
-                ],
-                ..Default::default()
-            };
-            let measured = paragraph.inline_highlights(&context, cx);
-            let (text, highlights, links) = paragraph.plain_render(&context, cx);
-            assert_eq!(text.as_ref(), "a中😀文b");
-            assert_eq!(links, vec![(8..12, link)]);
-            for spans in [&measured, &highlights] {
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let context = NodeContext::default();
+                let link = LinkMark {
+                    url: "https://example.com".into(),
+                    ..Default::default()
+                };
+                let paragraph = Paragraph {
+                    children: vec![
+                        InlineNode::new("a中😀").marks(vec![
+                            (0..8, TextMark::default().bold()),
+                            (1..8, TextMark::default().italic()),
+                            (4..8, TextMark::default().code()),
+                        ]),
+                        InlineNode::new("文b").marks(vec![
+                            (0..4, TextMark::default().link(link.clone())),
+                            (0..3, TextMark::default().bold()),
+                        ]),
+                    ],
+                    ..Default::default()
+                };
+                let measured = paragraph.inline_highlights(&context, cx);
+                let (text, highlights, links) = paragraph.plain_render(&context, cx);
+                assert_eq!(text.as_ref(), "a中😀文b");
+                assert_eq!(links, vec![(8..12, link)]);
+                for spans in [&measured, &highlights] {
+                    assert_eq!(
+                        spans
+                            .iter()
+                            .map(|(range, _)| range.clone())
+                            .collect::<Vec<_>>(),
+                        vec![0..1, 1..4, 4..8, 8..11, 11..12]
+                    );
+                    for ix in [1, 2] {
+                        assert_eq!(spans[ix].1.style.font_weight, Some(FontWeight::BOLD));
+                        assert_eq!(spans[ix].1.style.font_style, Some(FontStyle::Italic));
+                    }
+                    assert!(spans[2].1.code_style.is_some());
+                    assert_eq!(spans[2].1.font_size_scale, Some(0.875));
+                    assert_eq!(spans[3].1.style.font_weight, Some(FontWeight::BOLD));
+                    assert_eq!(spans[3].1.style.font_style, None);
+                    assert!(spans[3].1.code_style.is_none());
+                    assert_eq!(spans[4].1.style.font_weight, None);
+                }
+                assert!(highlights[3..].iter().all(|(_, highlight)| {
+                    highlight.style.color == Some(context.render.style.link())
+                        && highlight.style.underline.is_some()
+                }));
+                let items = paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                let [
+                    InlineFlowItem::Text {
+                        text: flow_text,
+                        highlights: flow_highlights,
+                        links: flow_links,
+                        ..
+                    },
+                ] = items.as_slice()
+                else {
+                    panic!("one text item");
+                };
+                assert_eq!(flow_text, &text);
+                assert_eq!(**flow_highlights, *highlights);
+                assert_eq!(**flow_links, *links);
+
+                // Public callers can supply marks extending into the next node.
+                let paragraph = Paragraph {
+                    children: vec![
+                        InlineNode::new("a").marks(vec![(0..2, TextMark::default().bold())]),
+                        InlineNode::new("bc").marks(vec![(0..2, TextMark::default().italic())]),
+                    ],
+                    ..Default::default()
+                };
+                let highlights = paragraph.inline_highlights(&context, cx);
                 assert_eq!(
-                    spans
+                    highlights
                         .iter()
                         .map(|(range, _)| range.clone())
                         .collect::<Vec<_>>(),
-                    vec![0..1, 1..4, 4..8, 8..11, 11..12]
+                    vec![0..1, 1..2, 2..3]
                 );
-                for ix in [1, 2] {
-                    assert_eq!(spans[ix].1.style.font_weight, Some(FontWeight::BOLD));
-                    assert_eq!(spans[ix].1.style.font_style, Some(FontStyle::Italic));
-                }
-                assert!(spans[2].1.code_style.is_some());
-                assert_eq!(spans[2].1.font_size_scale, Some(0.875));
-                assert_eq!(spans[3].1.style.font_weight, Some(FontWeight::BOLD));
-                assert_eq!(spans[3].1.style.font_style, None);
-                assert!(spans[3].1.code_style.is_none());
-                assert_eq!(spans[4].1.style.font_weight, None);
-            }
-            assert!(highlights[3..].iter().all(|(_, highlight)| {
-                highlight.style.color == Some(context.style.link())
-                    && highlight.style.underline.is_some()
-            }));
-            let items = paragraph.inline_flow_items(None, &[], &[], &context, cx);
-            let [
-                InlineFlowItem::Text {
-                    text: flow_text,
-                    highlights: flow_highlights,
-                    links: flow_links,
-                    ..
-                },
-            ] = items.as_slice()
-            else {
-                panic!("one text item");
-            };
-            assert_eq!(flow_text, &text);
-            assert_eq!(**flow_highlights, *highlights);
-            assert_eq!(**flow_links, *links);
-
-            // Public callers can supply marks extending into the next node.
-            let paragraph = Paragraph {
-                children: vec![
-                    InlineNode::new("a").marks(vec![(0..2, TextMark::default().bold())]),
-                    InlineNode::new("bc").marks(vec![(0..2, TextMark::default().italic())]),
-                ],
-                ..Default::default()
-            };
-            let highlights = paragraph.inline_highlights(&context, cx);
-            assert_eq!(
-                highlights
-                    .iter()
-                    .map(|(range, _)| range.clone())
-                    .collect::<Vec<_>>(),
-                vec![0..1, 1..2, 2..3]
-            );
-            assert_eq!(highlights[1].1.style.font_weight, Some(FontWeight::BOLD));
-            assert_eq!(highlights[1].1.style.font_style, Some(FontStyle::Italic));
-            assert_eq!(highlights[2].1.style.font_weight, None);
-        });
+                assert_eq!(highlights[1].1.style.font_weight, Some(FontWeight::BOLD));
+                assert_eq!(highlights[1].1.style.font_style, Some(FontStyle::Italic));
+                assert_eq!(highlights[2].1.style.font_weight, None);
+            })
+            .unwrap();
     }
 
     #[test]
     fn paragraph_highlight_builders_merge_each_mark_once() {
         use super::super::inline::COMBINED_HIGHLIGHT_INPUTS;
 
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let context = NodeContext::default();
-            let inputs = || COMBINED_HIGHLIGHT_INPUTS.with(|inputs| inputs.get());
-            for node_count in [64, 128] {
-                let paragraph = Paragraph {
-                    children: (0..node_count)
-                        .map(|_| {
-                            InlineNode::new("a中😀").marks(vec![
-                                (0..8, TextMark::default().bold()),
-                                (1..8, TextMark::default().italic()),
-                                (4..8, TextMark::default().code()),
-                            ])
-                        })
-                        .collect(),
-                    ..Default::default()
-                };
-                let before = inputs();
-                paragraph.inline_highlights(&context, cx);
-                assert_eq!(inputs() - before, 3 * node_count);
-                let before = inputs();
-                paragraph.plain_render(&context, cx);
-                assert_eq!(inputs() - before, 3 * node_count);
-                let before = inputs();
-                paragraph.inline_flow_items(None, &[], &[], &context, cx);
-                assert_eq!(inputs() - before, 3 * node_count);
-            }
-        });
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let context = NodeContext::default();
+                let inputs = || COMBINED_HIGHLIGHT_INPUTS.with(|inputs| inputs.get());
+                for node_count in [64, 128] {
+                    let paragraph = Paragraph {
+                        children: (0..node_count)
+                            .map(|_| {
+                                InlineNode::new("a中😀").marks(vec![
+                                    (0..8, TextMark::default().bold()),
+                                    (1..8, TextMark::default().italic()),
+                                    (4..8, TextMark::default().code()),
+                                ])
+                            })
+                            .collect(),
+                        ..Default::default()
+                    };
+                    let before = inputs();
+                    paragraph.inline_highlights(&context, cx);
+                    assert_eq!(inputs() - before, 3 * node_count);
+                    let before = inputs();
+                    paragraph.plain_render(&context, cx);
+                    assert_eq!(inputs() - before, 3 * node_count);
+                    let before = inputs();
+                    paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                    assert_eq!(inputs() - before, 3 * node_count);
+                }
+            })
+            .unwrap();
     }
 
     #[test]
     fn host_foregrounds_follow_the_render_context_without_entering_the_paragraph_cache() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let link = LinkMark {
-                url: "https://example.com".into(),
-                ..Default::default()
-            };
-            let mut paragraph = Paragraph::default().with_leaf_key(7);
-            paragraph.push(InlineNode::new("a中😀link").marks(vec![
-                (0..12, TextMark::default().bold()),
-                (1..12, TextMark::default().italic().link(link.clone())),
-            ]));
-            let original = paragraph.clone();
-            let base = NodeContext::default();
-            let (_, inherited, _) = paragraph.plain_render(&base, cx);
-            let cached = paragraph
-                .render_cache
-                .plain
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap();
-            for color in [gpui::red(), gpui::blue()] {
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let link = LinkMark {
+                    url: "https://example.com".into(),
+                    ..Default::default()
+                };
+                let mut paragraph = Paragraph::default().with_leaf_key(7);
+                paragraph.push(InlineNode::new("a中😀link").marks(vec![
+                    (0..12, TextMark::default().bold()),
+                    (1..12, TextMark::default().italic().link(link.clone())),
+                ]));
+                let original = paragraph.clone();
+                let base = NodeContext::default();
+                let (_, inherited, _) = paragraph.plain_render(&base, cx);
+                let cached = paragraph
+                    .render_cache
+                    .plain
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap();
+                for color in [gpui::red(), gpui::blue()] {
+                    let context = NodeContext {
+                        foregrounds: Some(Arc::new(HashMap::from([(7, vec![(0..12, color)])]))),
+                        ..base.clone()
+                    };
+                    let (text, highlights, links) = paragraph.plain_render(&context, cx);
+                    assert_eq!(text.as_ref(), "a中😀link");
+                    assert_eq!(links, vec![(1..12, link.clone())]);
+                    assert!(highlights.iter().all(|(_, h)| h.style.color == Some(color)));
+                    assert!(
+                        highlights
+                            .iter()
+                            .all(|(_, h)| h.style.font_weight == Some(FontWeight::BOLD))
+                    );
+                    assert!(
+                        highlights
+                            .iter()
+                            .filter(|(r, _)| r.start >= 1)
+                            .all(|(_, h)| h.style.font_style == Some(FontStyle::Italic)
+                                && h.style.underline.is_some())
+                    );
+                    assert!(Arc::ptr_eq(
+                        &cached,
+                        paragraph
+                            .render_cache
+                            .plain
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .unwrap()
+                    ));
+                }
+                // Clearing a context's ranges restores inherited mark/link colors,
+                // even though the document and cached mark styles are unchanged.
                 let context = NodeContext {
-                    foregrounds: Some(Arc::new(HashMap::from([(7, vec![(0..12, color)])]))),
+                    foregrounds: Some(Arc::new(HashMap::from([(7, vec![])]))),
                     ..base.clone()
                 };
-                let (text, highlights, links) = paragraph.plain_render(&context, cx);
-                assert_eq!(text.as_ref(), "a中😀link");
-                assert_eq!(links, vec![(1..12, link.clone())]);
-                assert!(highlights.iter().all(|(_, h)| h.style.color == Some(color)));
-                assert!(
-                    highlights
-                        .iter()
-                        .all(|(_, h)| h.style.font_weight == Some(FontWeight::BOLD))
-                );
-                assert!(
-                    highlights
-                        .iter()
-                        .filter(|(r, _)| r.start >= 1)
-                        .all(|(_, h)| h.style.font_style == Some(FontStyle::Italic)
-                            && h.style.underline.is_some())
-                );
-                assert!(Arc::ptr_eq(
-                    &cached,
-                    paragraph
-                        .render_cache
-                        .plain
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .unwrap()
-                ));
-            }
-            // Clearing a context's ranges restores inherited mark/link colors,
-            // even though the document and cached mark styles are unchanged.
-            let context = NodeContext {
-                foregrounds: Some(Arc::new(HashMap::from([(7, vec![])]))),
-                ..base.clone()
-            };
-            assert_eq!(paragraph.plain_render(&context, cx).1, inherited);
-            let invalid = NodeContext {
-                foregrounds: Some(Arc::new(HashMap::from([(7, vec![(2..3, gpui::red())])]))),
-                ..base.clone()
-            };
-            assert_eq!(paragraph.plain_render(&invalid, cx).1, inherited);
-            let other_leaf = NodeContext {
-                foregrounds: Some(Arc::new(HashMap::from([(8, vec![(0..12, gpui::red())])]))),
-                ..base
-            };
-            assert_eq!(paragraph.plain_render(&other_leaf, cx).1, inherited);
-            assert_eq!(paragraph, original);
-        });
+                assert_eq!(paragraph.plain_render(&context, cx).1, inherited);
+                let invalid = NodeContext {
+                    foregrounds: Some(Arc::new(HashMap::from([(7, vec![(2..3, gpui::red())])]))),
+                    ..base.clone()
+                };
+                assert_eq!(paragraph.plain_render(&invalid, cx).1, inherited);
+                let other_leaf = NodeContext {
+                    foregrounds: Some(Arc::new(HashMap::from([(8, vec![(0..12, gpui::red())])]))),
+                    ..base
+                };
+                assert_eq!(paragraph.plain_render(&other_leaf, cx).1, inherited);
+                assert_eq!(paragraph, original);
+            })
+            .unwrap();
     }
 
     #[test]
     fn host_foregrounds_override_mixed_links_and_preserve_atom_byte_coordinates() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let link = LinkMark {
-                url: "https://example.com".into(),
-                ..Default::default()
-            };
-            let mut paragraph = Paragraph::default().with_leaf_key(7);
-            paragraph.push(InlineNode::new("a中😀link").marks(vec![
-                (0..12, TextMark::default().bold()),
-                (1..12, TextMark::default().link(link.clone())),
-                (4..8, TextMark::default().code()),
-            ]));
-            paragraph.push(
-                InlineNode::custom(MarkdownNode::new("atom", ()).text("long fallback"))
-                    .marks(vec![(0..13, TextMark::default().link(link.clone()))]),
-            );
-            paragraph.push(InlineNode::new("尾"));
-            paragraph.push(InlineNode::image(ImageNode::default()));
-            paragraph.push(InlineNode::new("z"));
-            let context = NodeContext {
-                foregrounds: Some(Arc::new(HashMap::from([(
-                    7,
-                    vec![
-                        (0..22, gpui::red()),
-                        (15..18, gpui::blue()),
-                        (21..22, gpui::blue()),
-                    ],
-                )]))),
-                ..Default::default()
-            };
-            let items = paragraph.inline_flow_items(None, &[], &[], &context, cx);
-            assert_eq!(items.len(), 5);
-            let InlineFlowItem::Text {
-                text,
-                highlights,
-                links,
-                ..
-            } = &items[0]
-            else {
-                panic!("text");
-            };
-            assert_eq!(text.as_ref(), "a中😀link");
-            assert_eq!(**links, [(1..12, link.clone())]);
-            assert!(
-                highlights
-                    .iter()
-                    .all(|(_, h)| h.style.color == Some(gpui::red()))
-            );
-            assert!(
-                highlights
-                    .iter()
-                    .any(|(r, h)| r.start == 4 && h.code_style.is_some())
-            );
-            let InlineFlowItem::Object {
-                style,
-                link: actual_link,
-                ..
-            } = &items[1]
-            else {
-                panic!("object");
-            };
-            assert_eq!(style.color, Some(gpui::red()));
-            assert_eq!(actual_link.as_ref(), Some(&link));
-            assert!(style.underline.is_some());
-            for ix in [2, 4] {
-                let InlineFlowItem::Text { highlights, .. } = &items[ix] else {
-                    panic!("trailing text");
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let link = LinkMark {
+                    url: "https://example.com".into(),
+                    ..Default::default()
                 };
+                let mut paragraph = Paragraph::default().with_leaf_key(7);
+                paragraph.push(InlineNode::new("a中😀link").marks(vec![
+                    (0..12, TextMark::default().bold()),
+                    (1..12, TextMark::default().link(link.clone())),
+                    (4..8, TextMark::default().code()),
+                ]));
+                paragraph.push(
+                    InlineNode::custom(MarkdownNode::new("atom", ()).text("long fallback"))
+                        .marks(vec![(0..13, TextMark::default().link(link.clone()))]),
+                );
+                paragraph.push(InlineNode::new("尾"));
+                paragraph.push(InlineNode::image(ImageNode::default()));
+                paragraph.push(InlineNode::new("z"));
+                let context = NodeContext {
+                    foregrounds: Some(Arc::new(HashMap::from([(
+                        7,
+                        vec![
+                            (0..22, gpui::red()),
+                            (15..18, gpui::blue()),
+                            (21..22, gpui::blue()),
+                        ],
+                    )]))),
+                    ..Default::default()
+                };
+                let items = paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                assert_eq!(items.len(), 5);
+                let InlineFlowItem::Text {
+                    text,
+                    highlights,
+                    links,
+                    ..
+                } = &items[0]
+                else {
+                    panic!("text");
+                };
+                assert_eq!(text.as_ref(), "a中😀link");
+                assert_eq!(**links, [(1..12, link.clone())]);
                 assert!(
                     highlights
                         .iter()
-                        .all(|(_, h)| h.style.color == Some(gpui::blue()))
+                        .all(|(_, h)| h.style.color == Some(gpui::red()))
                 );
-                assert!(!highlights.is_empty());
-            }
-        });
+                assert!(
+                    highlights
+                        .iter()
+                        .any(|(r, h)| r.start == 4 && h.code_style.is_some())
+                );
+                let InlineFlowItem::Object {
+                    style,
+                    link: actual_link,
+                    ..
+                } = &items[1]
+                else {
+                    panic!("object");
+                };
+                assert_eq!(style.color, Some(gpui::red()));
+                assert_eq!(actual_link.as_ref(), Some(&link));
+                assert!(style.underline.is_some());
+                for ix in [2, 4] {
+                    let InlineFlowItem::Text { highlights, .. } = &items[ix] else {
+                        panic!("trailing text");
+                    };
+                    assert!(
+                        highlights
+                            .iter()
+                            .all(|(_, h)| h.style.color == Some(gpui::blue()))
+                    );
+                    assert!(!highlights.is_empty());
+                }
+            })
+            .unwrap();
     }
 
     #[test]
@@ -5458,183 +5567,191 @@ mod tests {
 
     #[test]
     fn mark_sets_a_readable_text_color_with_its_background() {
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::new();
-        let mut window = app.open_window(|_, _| Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let node_cx = NodeContext::default();
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::single();
+        let window = app.add_window(|_, _| Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let node_cx = NodeContext::default();
 
-            // The default `<mark>` yellow needs dark text, whatever the theme's
-            // text color is (light in a dark theme).
-            let yellow: Hsla = gpui::rgb(0xfef08a).into();
-            let style = mark_highlight(&TextMark::default().highlight(yellow), &node_cx, cx).style;
-            assert_eq!(style.background_color, Some(yellow));
-            assert_eq!(style.color, Some(gpui::black()));
+                // The default `<mark>` yellow needs dark text, whatever the theme's
+                // text color is (light in a dark theme).
+                let yellow: Hsla = gpui::rgb(0xfef08a).into();
+                let style =
+                    mark_highlight(&TextMark::default().highlight(yellow), &node_cx, cx).style;
+                assert_eq!(style.background_color, Some(yellow));
+                assert_eq!(style.color, Some(gpui::black()));
 
-            // A dark custom highlight gets light text instead.
-            let navy: Hsla = gpui::rgb(0x1e3a8a).into();
-            let style = mark_highlight(&TextMark::default().highlight(navy), &node_cx, cx).style;
-            assert_eq!(style.color, Some(gpui::white()));
+                // A dark custom highlight gets light text instead.
+                let navy: Hsla = gpui::rgb(0x1e3a8a).into();
+                let style =
+                    mark_highlight(&TextMark::default().highlight(navy), &node_cx, cx).style;
+                assert_eq!(style.color, Some(gpui::white()));
 
-            // A translucent mark is composited with the theme surface before
-            // choosing the text color. Fully transparent marks keep inherited ink.
-            let translucent_black: Hsla = gpui::rgba(0x00000080).into();
-            let translucent_white: Hsla = gpui::rgba(0xffffff4d).into();
-            assert_eq!(
-                mark_text_color(translucent_black, gpui::white()),
-                gpui::black()
-            );
-            assert_eq!(
-                mark_text_color(translucent_white, gpui::black()),
-                gpui::white()
-            );
-            let transparent: Hsla = gpui::rgba(0x00000000).into();
-            let style =
-                mark_highlight(&TextMark::default().highlight(transparent), &node_cx, cx).style;
-            assert_eq!(style.color, None);
+                // A translucent mark is composited with the theme surface before
+                // choosing the text color. Fully transparent marks keep inherited ink.
+                let translucent_black: Hsla = gpui::rgba(0x00000080).into();
+                let translucent_white: Hsla = gpui::rgba(0xffffff4d).into();
+                assert_eq!(
+                    mark_text_color(translucent_black, gpui::white()),
+                    gpui::black()
+                );
+                assert_eq!(
+                    mark_text_color(translucent_white, gpui::black()),
+                    gpui::white()
+                );
+                let transparent: Hsla = gpui::rgba(0x00000000).into();
+                let style =
+                    mark_highlight(&TextMark::default().highlight(transparent), &node_cx, cx).style;
+                assert_eq!(style.color, None);
 
-            // Text that is not marked keeps the inherited color.
-            let style = mark_highlight(&TextMark::default().bold(), &node_cx, cx).style;
-            assert_eq!(style.color, None);
-        });
+                // Text that is not marked keeps the inherited color.
+                let style = mark_highlight(&TextMark::default().bold(), &node_cx, cx).style;
+                assert_eq!(style.color, None);
+            })
+            .unwrap();
     }
 
     #[test]
     fn translucent_mark_cache_tracks_theme_background() {
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::new();
-        let mut window = app.open_window(|_, _| Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let paragraph = Paragraph {
-                children: vec![InlineNode::new("mark").marks(vec![(
-                    0..4,
-                    TextMark::default().highlight(gpui::rgba(0x00000033).into()),
-                )])],
-                ..Default::default()
-            };
-            let context = NodeContext::default();
-            crate::Theme::global_mut(cx).tokens.colors.background = gpui::white();
-            let (_, light, _) = paragraph.plain_render(&context, cx);
-            assert_eq!(light[0].1.style.color, Some(gpui::black()));
-            crate::Theme::global_mut(cx).tokens.colors.background = gpui::black();
-            let (_, dark, _) = paragraph.plain_render(&context, cx);
-            assert_eq!(dark[0].1.style.color, Some(gpui::white()));
-        });
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::single();
+        let window = app.add_window(|_, _| Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let paragraph = Paragraph {
+                    children: vec![InlineNode::new("mark").marks(vec![(
+                        0..4,
+                        TextMark::default().highlight(gpui::rgba(0x00000033).into()),
+                    )])],
+                    ..Default::default()
+                };
+                let context = NodeContext::default();
+                crate::Theme::global_mut(cx).tokens.colors.background = gpui::white();
+                let (_, light, _) = paragraph.plain_render(&context, cx);
+                assert_eq!(light[0].1.style.color, Some(gpui::black()));
+                crate::Theme::global_mut(cx).tokens.colors.background = gpui::black();
+                let (_, dark, _) = paragraph.plain_render(&context, cx);
+                assert_eq!(dark[0].1.style.color, Some(gpui::white()));
+            })
+            .unwrap();
     }
 
     #[test]
     fn link_hook_replaces_or_drops_links_and_the_cache_follows_it() {
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::new();
-        let mut window = app.open_window(|_, _| Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let link = |url: &str| {
-                TextMark::default().link(LinkMark {
-                    url: url.to_string().into(),
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::single();
+        let window = app.add_window(|_, _| Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let link = |url: &str| {
+                    TextMark::default().link(LinkMark {
+                        url: url.to_string().into(),
+                        ..Default::default()
+                    })
+                };
+                let mut by_reference = TextMark::default();
+                by_reference.link = Some(LinkMark {
+                    identifier: Some("ref".into()),
                     ..Default::default()
-                })
-            };
-            let mut by_reference = TextMark::default();
-            by_reference.link = Some(LinkMark {
-                identifier: Some("ref".into()),
-                ..Default::default()
-            });
-            // "live dead cited": three links, the last a reference link.
-            let paragraph = Paragraph {
-                children: vec![InlineNode::new("live dead cited").marks(vec![
-                    (0..4, link("https://live.example")),
-                    (5..9, link("app://dead")),
-                    (10..15, by_reference.clone()),
-                ])],
-                ..Default::default()
-            };
-            let mut node_cx = NodeContext::default();
-            node_cx.link_refs.insert(
-                "ref".into(),
-                LinkMark {
-                    url: "https://cited.example".into(),
+                });
+                // "live dead cited": three links, the last a reference link.
+                let paragraph = Paragraph {
+                    children: vec![InlineNode::new("live dead cited").marks(vec![
+                        (0..4, link("https://live.example")),
+                        (5..9, link("app://dead")),
+                        (10..15, by_reference.clone()),
+                    ])],
                     ..Default::default()
-                },
-            );
-            let underlined = |highlights: &[(Range<usize>, InlineHighlight)], at: usize| {
-                highlights.iter().any(|(range, highlight)| {
-                    range.contains(&at) && highlight.style.underline.is_some()
-                })
-            };
+                };
+                let mut node_cx = NodeContext::default();
+                node_cx.add_ref(
+                    "ref".into(),
+                    LinkMark {
+                        url: "https://cited.example".into(),
+                        ..Default::default()
+                    },
+                );
+                let underlined = |highlights: &[(Range<usize>, InlineHighlight)], at: usize| {
+                    highlights.iter().any(|(range, highlight)| {
+                        range.contains(&at) && highlight.style.underline.is_some()
+                    })
+                };
 
-            let (_, highlights, links) = paragraph.plain_render(&node_cx, cx);
-            assert_eq!(links.len(), 3, "without a hook every link is drawn");
-            assert_eq!(links[2].1.url.as_ref(), "https://cited.example");
-            assert!(underlined(&highlights, 5));
+                let (_, highlights, links) = paragraph.plain_render(&node_cx, cx);
+                assert_eq!(links.len(), 3, "without a hook every link is drawn");
+                assert_eq!(links[2].1.url.as_ref(), "https://cited.example");
+                assert!(underlined(&highlights, 5));
 
-            // The hook sees resolved URLs; it drops `app://` and rewrites the
-            // reference link.
-            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-            let recorded = seen.clone();
-            node_cx.link_hook = Some(Arc::new(move |link: &Link, _: &App| {
-                recorded.lock().unwrap().push(link.url.to_string());
-                if link.url.starts_with("app://") {
-                    None
-                } else if link.url.contains("cited") {
-                    Some(link.clone().url("https://moved.example"))
-                } else {
-                    Some(link.clone())
-                }
-            }));
-            let (_, highlights, links) = paragraph.plain_render(&node_cx, cx);
-            let drawn: Vec<_> = links
-                .iter()
-                .map(|(range, link)| (range.clone(), link.url.to_string()))
-                .collect();
-            assert_eq!(
-                drawn,
-                [
-                    (0..4, "https://live.example".to_string()),
-                    (10..15, "https://moved.example".to_string()),
-                ],
-                "the cached render must follow the hook"
-            );
-            assert!(underlined(&highlights, 0) && underlined(&highlights, 10));
-            assert!(!underlined(&highlights, 5), "a dropped link is plain text");
-            assert!(
-                seen.lock()
-                    .unwrap()
-                    .contains(&"https://cited.example".to_string())
-            );
-
-            // Inline code sends the paragraph through the inline flow, which
-            // must apply the hook too; so must a linked custom inline.
-            let flow = Paragraph {
-                children: vec![
-                    InlineNode::new("dead").marks(vec![(0..4, link("app://dead"))]),
-                    InlineNode::new("code").marks(vec![(0..4, TextMark::default().code())]),
-                    InlineNode::custom(MarkdownNode::new("test", ()).text("x"))
-                        .marks(vec![(0..1, link("app://dead"))]),
-                    InlineNode::custom(MarkdownNode::new("test", ()).text("y"))
-                        .marks(vec![(0..1, by_reference)]),
-                ],
-                ..Default::default()
-            };
-            let items = flow.inline_flow_items(None, &[], &[], &node_cx, cx);
-            for item in &items {
-                if let InlineFlowItem::Text { links, .. } = item {
-                    assert!(links.is_empty(), "dropped link survived in the inline flow");
-                }
-            }
-            let objects: Vec<_> = items
-                .iter()
-                .filter_map(|item| match item {
-                    InlineFlowItem::Object { link, .. } => {
-                        Some(link.as_ref().map(|l| l.url.to_string()))
+                // The hook sees resolved URLs; it drops `app://` and rewrites the
+                // reference link.
+                let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+                let recorded = seen.clone();
+                node_cx.link_hook = Some(Arc::new(move |link: &Link, _: &App| {
+                    recorded.lock().unwrap().push(link.url.to_string());
+                    if link.url.starts_with("app://") {
+                        None
+                    } else if link.url.contains("cited") {
+                        Some(link.clone().url("https://moved.example"))
+                    } else {
+                        Some(link.clone())
                     }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(objects, [None, Some("https://moved.example".to_string())]);
-        });
+                }));
+                let (_, highlights, links) = paragraph.plain_render(&node_cx, cx);
+                let drawn: Vec<_> = links
+                    .iter()
+                    .map(|(range, link)| (range.clone(), link.url.to_string()))
+                    .collect();
+                assert_eq!(
+                    drawn,
+                    [
+                        (0..4, "https://live.example".to_string()),
+                        (10..15, "https://moved.example".to_string()),
+                    ],
+                    "the cached render must follow the hook"
+                );
+                assert!(underlined(&highlights, 0) && underlined(&highlights, 10));
+                assert!(!underlined(&highlights, 5), "a dropped link is plain text");
+                assert!(
+                    seen.lock()
+                        .unwrap()
+                        .contains(&"https://cited.example".to_string())
+                );
+
+                // Inline code sends the paragraph through the inline flow, which
+                // must apply the hook too; so must a linked custom inline.
+                let flow = Paragraph {
+                    children: vec![
+                        InlineNode::new("dead").marks(vec![(0..4, link("app://dead"))]),
+                        InlineNode::new("code").marks(vec![(0..4, TextMark::default().code())]),
+                        InlineNode::custom(MarkdownNode::new("test", ()).text("x"))
+                            .marks(vec![(0..1, link("app://dead"))]),
+                        InlineNode::custom(MarkdownNode::new("test", ()).text("y"))
+                            .marks(vec![(0..1, by_reference)]),
+                    ],
+                    ..Default::default()
+                };
+                let items = flow.inline_flow_items(None, &[], &[], &node_cx, cx);
+                for item in &items {
+                    if let InlineFlowItem::Text { links, .. } = item {
+                        assert!(links.is_empty(), "dropped link survived in the inline flow");
+                    }
+                }
+                let objects: Vec<_> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        InlineFlowItem::Object { link, .. } => {
+                            Some(link.as_ref().map(|l| l.url.to_string()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(objects, [None, Some("https://moved.example".to_string())]);
+            })
+            .unwrap();
     }
 
     /// The text, highlights and links of each text item of an inline flow.
@@ -5663,55 +5780,57 @@ mod tests {
     fn inline_flow_text_is_kept_between_frames_and_layered_per_frame() {
         use super::super::inline::COMBINED_HIGHLIGHT_INPUTS;
 
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let context = NodeContext::default();
-            let inputs = || COMBINED_HIGHLIGHT_INPUTS.with(|inputs| inputs.get());
-            let cached =
-                |paragraph: &Paragraph| paragraph.render_cache.flow.lock().unwrap().clone();
-            let mut paragraph = Paragraph::default();
-            paragraph
-                .push(InlineNode::new("call ").marks(vec![(0..5, TextMark::default().bold())]));
-            paragraph
-                .push(InlineNode::new("run()").marks(vec![(0..5, TextMark::default().code())]));
-            paragraph.push(InlineNode::image(ImageNode::default()));
-            paragraph.push(InlineNode::new("after"));
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let context = NodeContext::default();
+                let inputs = || COMBINED_HIGHLIGHT_INPUTS.with(|inputs| inputs.get());
+                let cached =
+                    |paragraph: &Paragraph| paragraph.render_cache.flow.lock().unwrap().clone();
+                let mut paragraph = Paragraph::default();
+                paragraph
+                    .push(InlineNode::new("call ").marks(vec![(0..5, TextMark::default().bold())]));
+                paragraph
+                    .push(InlineNode::new("run()").marks(vec![(0..5, TextMark::default().code())]));
+                paragraph.push(InlineNode::image(ImageNode::default()));
+                paragraph.push(InlineNode::new("after"));
 
-            let first = paragraph.inline_flow_items(None, &[], &[], &context, cx);
-            assert_eq!(first.len(), 3);
-            let built = cached(&paragraph).expect("the first frame fills the cache");
+                let first = paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                assert_eq!(first.len(), 3);
+                let built = cached(&paragraph).expect("the first frame fills the cache");
 
-            // A frame that changes nothing merges no marks and keeps the cache.
-            let before = inputs();
-            let again = paragraph.inline_flow_items(None, &[], &[], &context, cx);
-            assert_eq!(inputs(), before);
-            assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
-            assert_eq!(flow_texts(&again), flow_texts(&first));
-            assert!(matches!(again[1], InlineFlowItem::Image { .. }));
+                // A frame that changes nothing merges no marks and keeps the cache.
+                let before = inputs();
+                let again = paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                assert_eq!(inputs(), before);
+                assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
+                assert_eq!(flow_texts(&again), flow_texts(&first));
+                assert!(matches!(again[1], InlineFlowItem::Image { .. }));
 
-            // A fade is layered over the cached text and does not stay in it.
-            let faded = paragraph.inline_flow_items(None, &[(0..10, 0.5)], &[], &context, cx);
-            let (_, highlights, _) = &flow_texts(&faded)[0];
-            assert!(
-                highlights
-                    .iter()
-                    .all(|(_, highlight)| highlight.style.fade_out == Some(0.5))
-            );
-            assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
-            let settled = paragraph.inline_flow_items(None, &[], &[], &context, cx);
-            assert_eq!(flow_texts(&settled), flow_texts(&first));
+                // A fade is layered over the cached text and does not stay in it.
+                let faded = paragraph.inline_flow_items(None, &[(0..10, 0.5)], &[], &context, cx);
+                let (_, highlights, _) = &flow_texts(&faded)[0];
+                assert!(
+                    highlights
+                        .iter()
+                        .all(|(_, highlight)| highlight.style.fade_out == Some(0.5))
+                );
+                assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
+                let settled = paragraph.inline_flow_items(None, &[], &[], &context, cx);
+                assert_eq!(flow_texts(&settled), flow_texts(&first));
 
-            // A clone carries the cache; a change to its children drops it.
-            let mut clone = paragraph.clone();
-            assert!(Arc::ptr_eq(&built, &cached(&clone).unwrap()));
-            clone.push(InlineNode::new(" more"));
-            assert!(cached(&clone).is_none());
-            let items = clone.inline_flow_items(None, &[], &[], &context, cx);
-            assert_eq!(flow_texts(&items)[1].0.as_ref(), "after more");
-            assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
-        });
+                // A clone carries the cache; a change to its children drops it.
+                let mut clone = paragraph.clone();
+                assert!(Arc::ptr_eq(&built, &cached(&clone).unwrap()));
+                clone.push(InlineNode::new(" more"));
+                assert!(cached(&clone).is_none());
+                let items = clone.inline_flow_items(None, &[], &[], &context, cx);
+                assert_eq!(flow_texts(&items)[1].0.as_ref(), "after more");
+                assert!(Arc::ptr_eq(&built, &cached(&paragraph).unwrap()));
+            })
+            .unwrap();
     }
 
     /// A frame that layers nothing on a text hands the flow the highlights
@@ -5719,182 +5838,189 @@ mod tests {
     /// finds them unchanged by pointer.
     #[test]
     fn inline_flow_items_share_the_cached_highlights_and_links() {
-        let mut app = gpui::TestApp::new();
-        let mut window = app.open_window(|_, _| gpui::Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let link = TextMark::default().link(LinkMark {
-                url: "https://example.com".into(),
-                ..Default::default()
-            });
-            let mut paragraph = Paragraph::default().with_leaf_key(7);
-            paragraph.push(InlineNode::new("see ").marks(vec![(0..3, link)]));
-            paragraph
-                .push(InlineNode::new("run()").marks(vec![(0..5, TextMark::default().code())]));
-            let shares_cache = |context: &NodeContext, cx: &mut gpui::App| {
-                let items = paragraph.inline_flow_items(None, &[], &[], context, cx);
-                let [
-                    InlineFlowItem::Text {
-                        highlights, links, ..
-                    },
-                ] = &items[..]
-                else {
-                    panic!("one text item");
+        let mut app = gpui::TestAppContext::single();
+        let window = app.add_window(|_, _| gpui::Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let link = TextMark::default().link(LinkMark {
+                    url: "https://example.com".into(),
+                    ..Default::default()
+                });
+                let mut paragraph = Paragraph::default().with_leaf_key(7);
+                paragraph.push(InlineNode::new("see ").marks(vec![(0..3, link)]));
+                paragraph
+                    .push(InlineNode::new("run()").marks(vec![(0..5, TextMark::default().code())]));
+                let shares_cache = |context: &NodeContext, cx: &mut gpui::App| {
+                    let items = paragraph.inline_flow_items(None, &[], &[], context, cx);
+                    let [
+                        InlineFlowItem::Text {
+                            highlights, links, ..
+                        },
+                    ] = &items[..]
+                    else {
+                        panic!("one text item");
+                    };
+                    let flow = paragraph.render_cache.flow.lock().unwrap().clone().unwrap();
+                    Arc::ptr_eq(highlights, &flow.texts[0].highlights)
+                        && Arc::ptr_eq(links, &flow.texts[0].links)
                 };
-                let flow = paragraph.render_cache.flow.lock().unwrap().clone().unwrap();
-                Arc::ptr_eq(highlights, &flow.texts[0].highlights)
-                    && Arc::ptr_eq(links, &flow.texts[0].links)
-            };
 
-            // Frame after frame, and with a host foreground on another part
-            // of the leaf, which does not reach this text.
-            let foreground_elsewhere = NodeContext {
-                foregrounds: Some(Arc::new(HashMap::from([(7, vec![(20..30, gpui::red())])]))),
-                ..Default::default()
-            };
-            assert!(shares_cache(&NodeContext::default(), cx));
-            assert!(shares_cache(&NodeContext::default(), cx));
-            assert!(shares_cache(&foreground_elsewhere, cx));
-        });
+                // Frame after frame, and with a host foreground on another part
+                // of the leaf, which does not reach this text.
+                let foreground_elsewhere = NodeContext {
+                    foregrounds: Some(Arc::new(HashMap::from([(7, vec![(20..30, gpui::red())])]))),
+                    ..Default::default()
+                };
+                assert!(shares_cache(&NodeContext::default(), cx));
+                assert!(shares_cache(&NodeContext::default(), cx));
+                assert!(shares_cache(&foreground_elsewhere, cx));
+            })
+            .unwrap();
     }
 
     #[test]
     fn inline_flow_cache_follows_style_theme_and_links() {
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::new();
-        let mut window = app.open_window(|_, _| Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let link = |url: &str| {
-                TextMark::default().link(LinkMark {
-                    url: url.to_string().into(),
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::single();
+        let window = app.add_window(|_, _| Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let link = |url: &str| {
+                    TextMark::default().link(LinkMark {
+                        url: url.to_string().into(),
+                        ..Default::default()
+                    })
+                };
+                let mut by_reference = TextMark::default();
+                by_reference.link = Some(LinkMark {
+                    identifier: Some("ref".into()),
                     ..Default::default()
-                })
-            };
-            let mut by_reference = TextMark::default();
-            by_reference.link = Some(LinkMark {
-                identifier: Some("ref".into()),
-                ..Default::default()
-            });
-            // "code live dead cited mark", with inline code to make it a flow.
-            let mut paragraph = Paragraph::default();
-            paragraph.push(InlineNode::new("code").marks(vec![(0..4, TextMark::default().code())]));
-            paragraph.push(InlineNode::new(" live dead cited mark").marks(vec![
-                (1..5, link("https://live.example")),
-                (6..10, link("app://dead")),
-                (11..16, by_reference),
-                (
-                    17..21,
-                    TextMark::default().highlight(gpui::rgba(0x00000033).into()),
-                ),
-            ]));
-            let render = |node_cx: &NodeContext, cx: &mut App| {
-                let items = paragraph.inline_flow_items(None, &[], &[], node_cx, cx);
-                let [(_, highlights, links)] = flow_texts(&items).try_into().unwrap();
-                let urls: Vec<_> = links
-                    .iter()
-                    .map(|(range, link)| (range.clone(), link.url.to_string()))
-                    .collect();
-                (highlights, urls)
-            };
-            let at = |highlights: &[(Range<usize>, InlineHighlight)], ix: usize| {
-                highlights
-                    .iter()
-                    .find(|(range, _)| range.contains(&ix))
-                    .map(|(_, highlight)| highlight.style)
-                    .unwrap_or_default()
-            };
+                });
+                // "code live dead cited mark", with inline code to make it a flow.
+                let mut paragraph = Paragraph::default();
+                paragraph
+                    .push(InlineNode::new("code").marks(vec![(0..4, TextMark::default().code())]));
+                paragraph.push(InlineNode::new(" live dead cited mark").marks(vec![
+                    (1..5, link("https://live.example")),
+                    (6..10, link("app://dead")),
+                    (11..16, by_reference),
+                    (
+                        17..21,
+                        TextMark::default().highlight(gpui::rgba(0x00000033).into()),
+                    ),
+                ]));
+                let render = |node_cx: &NodeContext, cx: &mut App| {
+                    let items = paragraph.inline_flow_items(None, &[], &[], node_cx, cx);
+                    let [(_, highlights, links)] = flow_texts(&items).try_into().unwrap();
+                    let urls: Vec<_> = links
+                        .iter()
+                        .map(|(range, link)| (range.clone(), link.url.to_string()))
+                        .collect();
+                    (highlights, urls)
+                };
+                let at = |highlights: &[(Range<usize>, InlineHighlight)], ix: usize| {
+                    highlights
+                        .iter()
+                        .find(|(range, _)| range.contains(&ix))
+                        .map(|(_, highlight)| highlight.style)
+                        .unwrap_or_default()
+                };
 
-            crate::Theme::global_mut(cx).tokens.colors.background = gpui::white();
-            let mut node_cx = NodeContext::default();
-            let (highlights, urls) = render(&node_cx, cx);
-            assert_eq!(urls[2], (15..20, String::new()), "no definition yet");
-            assert_eq!(at(&highlights, 21).color, Some(gpui::black()));
+                crate::Theme::global_mut(cx).tokens.colors.background = gpui::white();
+                let mut node_cx = NodeContext::default();
+                let (highlights, urls) = render(&node_cx, cx);
+                assert_eq!(urls[2], (15..20, String::new()), "no definition yet");
+                assert_eq!(at(&highlights, 21).color, Some(gpui::black()));
 
-            // A definition arriving later in the document resolves the link.
-            node_cx.link_refs.insert(
-                "ref".into(),
-                LinkMark {
-                    url: "https://cited.example".into(),
-                    ..Default::default()
-                },
-            );
-            let (_, urls) = render(&node_cx, cx);
-            assert_eq!(urls[2], (15..20, "https://cited.example".to_string()));
+                // A definition arriving later in the document resolves the link.
+                node_cx.add_ref(
+                    "ref".into(),
+                    LinkMark {
+                        url: "https://cited.example".into(),
+                        ..Default::default()
+                    },
+                );
+                let (_, urls) = render(&node_cx, cx);
+                assert_eq!(urls[2], (15..20, "https://cited.example".to_string()));
 
-            // A mark's text color follows the theme background.
-            crate::Theme::global_mut(cx).tokens.colors.background = gpui::black();
-            let (highlights, _) = render(&node_cx, cx);
-            assert_eq!(at(&highlights, 21).color, Some(gpui::white()));
+                // A mark's text color follows the theme background.
+                crate::Theme::global_mut(cx).tokens.colors.background = gpui::black();
+                let (highlights, _) = render(&node_cx, cx);
+                assert_eq!(at(&highlights, 21).color, Some(gpui::white()));
 
-            // Link colors follow the style.
-            node_cx.style = Arc::new(TextViewStyle::default().with_link(gpui::red()));
-            let (highlights, _) = render(&node_cx, cx);
-            assert_eq!(at(&highlights, 5).color, Some(gpui::red()));
+                // Link colors follow the style.
+                node_cx.render.style = Arc::new(TextViewStyle::default().with_link(gpui::red()));
+                let (highlights, _) = render(&node_cx, cx);
+                assert_eq!(at(&highlights, 5).color, Some(gpui::red()));
 
-            // A link hook that drops a link draws it as plain text.
-            node_cx.link_hook = Some(Arc::new(|link: &Link, _: &App| {
-                (!link.url.starts_with("app://")).then(|| link.clone())
-            }));
-            let (highlights, urls) = render(&node_cx, cx);
-            assert_eq!(
-                urls,
-                [
-                    (5..9, "https://live.example".to_string()),
-                    (15..20, "https://cited.example".to_string()),
-                ]
-            );
-            assert!(at(&highlights, 10).underline.is_none());
-            assert!(at(&highlights, 5).underline.is_some());
-        });
+                // A link hook that drops a link draws it as plain text.
+                node_cx.link_hook = Some(Arc::new(|link: &Link, _: &App| {
+                    (!link.url.starts_with("app://")).then(|| link.clone())
+                }));
+                let (highlights, urls) = render(&node_cx, cx);
+                assert_eq!(
+                    urls,
+                    [
+                        (5..9, "https://live.example".to_string()),
+                        (15..20, "https://cited.example".to_string()),
+                    ]
+                );
+                assert!(at(&highlights, 10).underline.is_none());
+                assert!(at(&highlights, 5).underline.is_some());
+            })
+            .unwrap();
     }
 
     #[test]
     fn custom_inline_inherits_marks_and_resolves_link_references() {
-        use gpui::{Empty, TestApp};
-        let mut app = TestApp::new();
-        let mut window = app.open_window(|_, _| Empty);
-        window.update(|_, _, cx| {
-            cx.set_global(crate::Theme::default());
-            let mut node_cx = NodeContext::default();
-            let mut mark = TextMark::default().bold();
-            mark.italic = true;
-            mark.strikethrough = true;
-            mark.link = Some(LinkMark {
-                identifier: Some("ref".into()),
-                ..Default::default()
-            });
-            node_cx.link_refs.insert(
-                "ref".into(),
-                LinkMark {
-                    url: "https://example.com".into(),
+        use gpui::{Empty, TestAppContext};
+        let mut app = TestAppContext::single();
+        let window = app.add_window(|_, _| Empty);
+        window
+            .update(&mut app, |_, _, cx| {
+                cx.set_global(crate::Theme::default());
+                let mut node_cx = NodeContext::default();
+                let mut mark = TextMark::default().bold();
+                mark.italic = true;
+                mark.strikethrough = true;
+                mark.link = Some(LinkMark {
+                    identifier: Some("ref".into()),
                     ..Default::default()
-                },
-            );
-            let paragraph = Paragraph {
-                children: vec![
-                    InlineNode::custom(MarkdownNode::new("test", ()).text("x"))
-                        .marks(vec![(0..1, mark)]),
-                ],
-                ..Default::default()
-            };
-            let items = paragraph.inline_flow_items(None, &[], &[], &node_cx, cx);
-            let InlineFlowItem::Object { style, link, .. } = &items[0] else {
-                panic!()
-            };
-            assert_eq!(style.font_weight, Some(FontWeight::BOLD));
-            assert_eq!(style.font_style, Some(FontStyle::Italic));
-            assert!(style.strikethrough.is_some());
-            assert_eq!(link.as_ref().unwrap().url.as_ref(), "https://example.com");
-        });
+                });
+                node_cx.add_ref(
+                    "ref".into(),
+                    LinkMark {
+                        url: "https://example.com".into(),
+                        ..Default::default()
+                    },
+                );
+                let paragraph = Paragraph {
+                    children: vec![
+                        InlineNode::custom(MarkdownNode::new("test", ()).text("x"))
+                            .marks(vec![(0..1, mark)]),
+                    ],
+                    ..Default::default()
+                };
+                let items = paragraph.inline_flow_items(None, &[], &[], &node_cx, cx);
+                let InlineFlowItem::Object { style, link, .. } = &items[0] else {
+                    panic!()
+                };
+                assert_eq!(style.font_weight, Some(FontWeight::BOLD));
+                assert_eq!(style.font_style, Some(FontStyle::Italic));
+                assert!(style.strikethrough.is_some());
+                assert_eq!(link.as_ref().unwrap().url.as_ref(), "https://example.com");
+            })
+            .unwrap();
     }
 
     #[test]
     fn table_column_uses_prepared_inline_metrics_after_resource_update() {
         use crate::text::InlineElement;
         use crate::text::inline::test_draw::in_prepaint;
-        use gpui::{Image, ImageFormat, TestApp};
-        let mut app = TestApp::new();
+        use gpui::{Image, ImageFormat, TestAppContext};
+        let mut app = TestAppContext::single();
         let width = Arc::new(std::sync::atomic::AtomicUsize::new(400));
         let render_width = width.clone();
         let mut node_cx = NodeContext::default();
@@ -5956,7 +6082,7 @@ mod tests {
     fn blockquote_typography_reaches_nested_table_measurement() {
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::TestApp;
+        use gpui::TestAppContext;
 
         let quote = BlockNode::Blockquote {
             children: vec![BlockNode::Table(table_of(
@@ -5965,7 +6091,9 @@ mod tests {
             ))],
             span: None,
         };
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, move |window, cx| {
             cx.set_global(crate::Theme::default());
             window.with_text_style(
@@ -5987,9 +6115,12 @@ mod tests {
                         ),
                     ] {
                         let node_cx = NodeContext {
-                            style: Arc::new(
-                                TextViewStyle::default().with_blockquote_style(refinement),
-                            ),
+                            render: DocumentRenderConfig {
+                                style: Arc::new(
+                                    TextViewStyle::default().with_blockquote_style(refinement),
+                                ),
+                                ..Default::default()
+                            },
                             body_font_size: px(15.),
                             ..Default::default()
                         };
@@ -6013,7 +6144,7 @@ mod tests {
         use crate::text::MarkdownExtensions;
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::TestApp;
+        use gpui::TestAppContext;
 
         let surface = BlockNode::Surface {
             name: "large".into(),
@@ -6023,7 +6154,9 @@ mod tests {
             ))],
             span: None,
         };
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, move |window, cx| {
             cx.set_global(crate::Theme::default());
             window.with_text_style(
@@ -6065,7 +6198,7 @@ mod tests {
     fn table_columns_cache_preserves_plain_widths_and_clones() {
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, WideMonoTextSystem, record_shaped_lines};
-        use gpui::{Refineable as _, TestApp, TextStyle};
+        use gpui::{Refineable as _, TestAppContext, TextStyle};
 
         let long = "é界".repeat(2048);
         let table = table_of(
@@ -6079,7 +6212,9 @@ mod tests {
         );
         let uncached = table.clone();
         let node_cx = NodeContext::default();
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         let (table, node_cx, cached) = in_prepaint(&mut app, move |window, cx| {
             window.set_rem_size(px(20.));
             let style = TextStyle {
@@ -6144,7 +6279,7 @@ mod tests {
     fn table_columns_cache_tracks_typography() {
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-        use gpui::{Refineable as _, TestApp, TextStyle};
+        use gpui::{Refineable as _, TestAppContext, TextStyle};
 
         let code = "0123456789";
         let mut paragraph = Paragraph::default();
@@ -6176,7 +6311,9 @@ mod tests {
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, move |window, cx| {
             let mut previous = None;
             for (style, rem_size, family, inline_code, expected) in [
@@ -6195,7 +6332,10 @@ mod tests {
                 cx.set_global(theme);
                 window.set_rem_size(px(rem_size));
                 let node_cx = NodeContext {
-                    style: Arc::new(TextViewStyle::default().with_inline_code(inline_code)),
+                    render: DocumentRenderConfig {
+                        style: Arc::new(TextViewStyle::default().with_inline_code(inline_code)),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 window.with_text_style(Some(style.subtract(&Default::default())), |window| {
@@ -6222,10 +6362,12 @@ mod tests {
         use crate::text::format::markdown;
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Refineable as _, TestApp, TextStyle};
+        use gpui::{Refineable as _, TestAppContext, TextStyle};
 
         let mut node_cx = NodeContext::default();
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, move |window, cx| {
             let style = TextStyle {
                 font_family: BODY.into(),
@@ -6261,7 +6403,7 @@ mod tests {
     #[test]
     fn table_column_of_inline_code_cells_fits_the_mono_width() {
         use crate::text::inline::test_fonts::{MONO, WideMonoTextSystem};
-        use gpui::{Empty, TestApp};
+        use gpui::{Empty, TestAppContext};
 
         let code = "method_name()";
         let mut paragraph = Paragraph::default();
@@ -6281,18 +6423,22 @@ mod tests {
         };
         let node_cx = NodeContext::default();
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Empty);
-        let (col_w, font_size) = window.update(|_, window, cx| {
-            let mut theme = crate::Theme::default();
-            theme.tokens.typography.mono = MONO.into();
-            cx.set_global(theme);
-            let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-            (
-                measure_table_columns(&table, 1, &node_cx, window, cx),
-                font_size,
-            )
-        });
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Empty);
+        let (col_w, font_size) = window
+            .update(&mut app, |_, window, cx| {
+                let mut theme = crate::Theme::default();
+                theme.tokens.typography.mono = MONO.into();
+                cx.set_global(theme);
+                let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+                (
+                    measure_table_columns(&table, 1, &node_cx, window, cx),
+                    font_size,
+                )
+            })
+            .unwrap();
 
         let mono_w = f32::from(WideMonoTextSystem::width_of(code, MONO, font_size * 0.875));
         assert!(
@@ -6315,7 +6461,7 @@ mod tests {
     fn table_column_of_an_image_cell_fits_the_image_width() {
         use crate::text::inline::test_draw::in_prepaint;
         use crate::text::inline::test_fonts::{BODY, WideMonoTextSystem};
-        use gpui::{Refineable as _, TestApp, TextStyle};
+        use gpui::{Refineable as _, TestAppContext, TextStyle};
 
         let mut paragraph = Paragraph::default();
         paragraph.push(InlineNode::image(ImageNode {
@@ -6338,7 +6484,9 @@ mod tests {
         };
         let node_cx = NodeContext::default();
 
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
         in_prepaint(&mut app, move |window, cx| {
             let style = TextStyle {
                 font_family: BODY.into(),
@@ -6476,7 +6624,6 @@ mod tests {
         let paragraph = Paragraph {
             span: None,
             children,
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         };
@@ -6912,6 +7059,21 @@ mod tests {
     }
 
     #[test]
+    fn blockquote_selected_source_keeps_paragraphs_apart() {
+        let quote = BlockNode::Blockquote {
+            span: None,
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("first paragraph")),
+                BlockNode::Paragraph(selected_paragraph("second paragraph")),
+            ],
+        };
+        assert_eq!(
+            quote.selected_text(SelectionFormat::Source),
+            "> first paragraph\n>\n> second paragraph\n"
+        );
+    }
+
+    #[test]
     fn table_selected_source_pipes_cells_with_alignment_row() {
         let cell = |text: &str| TableCell {
             children: selected_paragraph(text),
@@ -6935,6 +7097,25 @@ mod tests {
         assert_eq!(
             block.selected_text(SelectionFormat::Source),
             "| Name | Age |\n| :-- | --: |\n| Alice | 30 |\n"
+        );
+    }
+
+    #[test]
+    fn a_copied_table_keeps_a_pipe_inside_its_cell() {
+        let cell = |text: &str| TableCell {
+            children: selected_paragraph(text),
+            width: None,
+        };
+        let block = BlockNode::Table(table_of(
+            vec![
+                vec![cell("Type"), cell("Means")],
+                vec![cell("A | B"), cell("either")],
+            ],
+            vec![ColumnumnAlign::Left, ColumnumnAlign::Left],
+        ));
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            "| Type | Means |\n| :-- | :-- |\n| A \\| B | either |\n"
         );
     }
 
@@ -7037,6 +7218,22 @@ mod tests {
             table.to_markdown(),
             "| a \\| b | plain |\n| :-- | :-- |\n| c | **bold** |"
         );
+    }
+
+    #[test]
+    fn table_to_markdown_keeps_every_style_of_a_cell() {
+        for cell in [
+            "[**bold link**](https://example.com)",
+            "***bold italic***",
+            "~~**gone**~~",
+            "see **bold with `code`** and *more*",
+            "[link](https://example.com \"Title\")",
+        ] {
+            let source = format!("| {cell} | b |\n| :-- | :-- |\n| c | d |");
+            let document =
+                crate::text::format::markdown::parse(&source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.to_markdown(), source);
+        }
     }
 
     #[test]
@@ -7189,7 +7386,6 @@ mod tests {
         Paragraph {
             span: None,
             children: vec![InlineNode::image(image)],
-            link_refs: HashMap::new(),
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -7203,7 +7399,8 @@ mod tests {
         use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
         use super::super::inline_flow::broken_image_size;
         use gpui::{
-            AbsoluteLength, AvailableSpace, Context, Render, Size, TestApp, TextStyle, canvas, size,
+            AbsoluteLength, AvailableSpace, Context, Render, Size, TestAppContext, TextStyle,
+            canvas, size,
         };
         use std::{cell::Cell, rc::Rc};
 
@@ -7223,7 +7420,7 @@ mod tests {
                             ..Default::default()
                         };
                         let mut node_cx = NodeContext::default();
-                        node_cx.image_source = Some(Arc::new(|_: &gpui::SharedUri| {
+                        node_cx.render.image_source = Some(Arc::new(|_: &gpui::SharedUri| {
                             ImageSource::from(|_: &mut Window, _: &mut App| {
                                 Some(Err(gpui::ImageCacheError::Asset("not found".into())))
                             })
@@ -7260,11 +7457,13 @@ mod tests {
         }
 
         let measured = Rc::new(Cell::new(None));
-        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
-        let mut window = app.open_window(|_, _| Probe {
+        let mut app = TestAppContext::builder()
+            .with_text_system(Arc::new(WideMonoTextSystem))
+            .build();
+        let window = app.add_window(|_, _| Probe {
             measured: measured.clone(),
         });
-        window.draw();
+        crate::test_support::draw_window(window, &mut app);
 
         let (laid_out, expected) = measured.get().expect("measured in prepaint");
         let alt_width = WideMonoTextSystem::width_of("The build graph", BODY, px(10.));
@@ -7520,6 +7719,34 @@ mod tests {
             block.selected_text(SelectionFormat::Source),
             format!("```\n{}\n```\n", code_trimmed)
         );
+    }
+
+    /// A fence or a code span must be longer than any run of backticks in the
+    /// code, or the code ends early where the copied Markdown is rendered.
+    #[test]
+    fn code_with_backticks_is_copied_as_the_same_code() {
+        let code = "Run it:\n\n```sh\nls\n```";
+        let block = selected_code_block(code, Some("md"));
+        let expected = format!("````md\n{code}\n````");
+        assert_eq!(
+            block.selected_text(SelectionFormat::Source),
+            format!("{expected}\n")
+        );
+        assert_eq!(block.to_markdown(), expected);
+
+        let copied = |text: &str| {
+            let marks = [(0..text.len(), TextMark::default().code())];
+            reconstruct_markdown(text, &marks, 0..text.len())
+        };
+        assert_eq!(copied("a`b"), "``a`b``");
+        assert_eq!(copied("a``b`c"), "```a``b`c```");
+        assert_eq!(copied("`ls`"), "`` `ls` ``");
+
+        for source in [&expected, &copied("a`b"), &copied("`ls`")] {
+            let document =
+                crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(&document.to_markdown(), source);
+        }
     }
 
     #[test]

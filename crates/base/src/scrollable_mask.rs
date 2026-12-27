@@ -513,6 +513,7 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     if vertical_wheel {
                         let (steps, unit) = match event.delta {
                             ScrollDelta::Lines(lines) => (lines, line_height),
+                            ScrollDelta::Pages(pages) => (pages, viewport.width),
                             ScrollDelta::Pixels(_) => return,
                         };
                         if steps.x != 0. || steps.y == 0. || !steps.y.is_finite() {
@@ -670,11 +671,11 @@ mod tests {
     #[gpui::test]
     fn horizontal_scroll_area_ignores_vertical_wheel(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -732,8 +733,8 @@ mod tests {
         scroll_handle: &ScrollHandle,
         list_state: &ListState,
         occluded: bool,
-    ) -> &'a mut VisualTestContext {
-        let (_, cx) = cx.add_window_view({
+    ) -> VisualTestContext {
+        let (_, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             let list_state = list_state.clone();
             move |_, _| ListWithHorizontalAreaTest {
@@ -753,7 +754,7 @@ mod tests {
     fn horizontal_scroll_area_in_list_keeps_horizontal_dominant_wheel(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let cx = setup_list_test(cx, &scroll_handle, &list_state, false);
+        let cx = &mut setup_list_test(cx, &scroll_handle, &list_state, false);
 
         // A trackpad swipe is rarely axis-pure: horizontal dominant with a
         // small vertical component.
@@ -774,7 +775,7 @@ mod tests {
     fn horizontal_scroll_area_in_list_bubbles_vertical_dominant_wheel(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let cx = setup_list_test(cx, &scroll_handle, &list_state, false);
+        let cx = &mut setup_list_test(cx, &scroll_handle, &list_state, false);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -817,10 +818,11 @@ mod tests {
     #[gpui::test]
     fn horizontal_scroll_area_that_fits_bubbles_horizontal_dominant_wheel(cx: &mut TestAppContext) {
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let list_state = list_state.clone();
             move |_, _| ListWithFittingAreaTest(list_state)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
@@ -874,8 +876,8 @@ mod tests {
         cx: &'a mut TestAppContext,
         outer_handle: &ScrollHandle,
         list_state: &ListState,
-    ) -> &'a mut VisualTestContext {
-        let (_, cx) = cx.add_window_view({
+    ) -> VisualTestContext {
+        let (_, mut cx) = cx.add_window_view({
             let outer_handle = outer_handle.clone();
             let list_state = list_state.clone();
             move |_, _| ListWithVerticalMaskTest {
@@ -896,7 +898,7 @@ mod tests {
         // A large overdraw measures every row up front, so the mask sees the
         // full content height.
         let list_state = ListState::new(10, ListAlignment::Top, px(1000.));
-        let cx = setup_vertical_mask_test(cx, &outer_handle, &list_state);
+        let cx = &mut setup_vertical_mask_test(cx, &outer_handle, &list_state);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -918,7 +920,7 @@ mod tests {
             item_ix: 8,
             offset_in_item: px(0.),
         });
-        let cx = setup_vertical_mask_test(cx, &outer_handle, &list_state);
+        let cx = &mut setup_vertical_mask_test(cx, &outer_handle, &list_state);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -935,7 +937,7 @@ mod tests {
     fn horizontal_scroll_area_covers_viewport_after_scrolled(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let cx = setup_list_test(cx, &scroll_handle, &list_state, false);
+        let cx = &mut setup_list_test(cx, &scroll_handle, &list_state, false);
 
         // Scroll the area to the middle, then repaint.
         scroll_handle.set_offset(point(px(-150.), px(0.)));
@@ -960,7 +962,7 @@ mod tests {
     fn horizontal_scroll_area_traps_wheel_at_edge(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let cx = setup_list_test(cx, &scroll_handle, &list_state, false);
+        let cx = &mut setup_list_test(cx, &scroll_handle, &list_state, false);
 
         // Scroll the area to its right edge (300 - 100 = 200).
         scroll_handle.set_offset(point(px(-200.), px(0.)));
@@ -984,7 +986,7 @@ mod tests {
     fn horizontal_scroll_area_ignores_wheel_when_occluded(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let cx = setup_list_test(cx, &scroll_handle, &list_state, true);
+        let cx = &mut setup_list_test(cx, &scroll_handle, &list_state, true);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -1000,11 +1002,11 @@ mod tests {
     #[gpui::test]
     fn horizontal_scroll_area_uses_horizontal_wheel(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -1022,11 +1024,11 @@ mod tests {
     #[gpui::test]
     fn horizontal_scroll_area_claims_only_steps_that_move(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -1084,23 +1086,23 @@ mod tests {
     fn setup_horizontal_area_test<'a>(
         cx: &'a mut TestAppContext,
         scroll_handle: &ScrollHandle,
-    ) -> &'a mut VisualTestContext {
-        let (_, cx) = cx.add_window_view({
+    ) -> VisualTestContext {
+        let (_, mut visual) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut visual;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
-        cx
+        visual
     }
 
     #[gpui::test]
     fn horizontal_mask_keeps_axis_lock_within_a_gesture(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
-        let cx = setup_horizontal_area_test(cx, &scroll_handle);
+        let cx = &mut setup_horizontal_area_test(cx, &scroll_handle);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -1123,7 +1125,7 @@ mod tests {
     #[gpui::test]
     fn horizontal_mask_releases_axis_lock_on_a_strong_turn(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
-        let cx = setup_horizontal_area_test(cx, &scroll_handle);
+        let cx = &mut setup_horizontal_area_test(cx, &scroll_handle);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -1182,8 +1184,8 @@ mod tests {
         outer_handle: &ScrollHandle,
         inner_handle: &ScrollHandle,
         inner_content_height: Pixels,
-    ) -> &'a mut VisualTestContext {
-        let (_, cx) = cx.add_window_view({
+    ) -> VisualTestContext {
+        let (_, mut cx) = cx.add_window_view({
             let outer_handle = outer_handle.clone();
             let inner_handle = inner_handle.clone();
             move |_, _| NestedVerticalScrollTest {
@@ -1203,7 +1205,7 @@ mod tests {
     fn vertical_mask_consumes_wheel_when_scrollable(cx: &mut TestAppContext) {
         let outer_handle = ScrollHandle::new();
         let inner_handle = ScrollHandle::new();
-        let cx = setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
+        let cx = &mut setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -1220,7 +1222,7 @@ mod tests {
     fn vertical_mask_hands_off_to_parent_at_edge(cx: &mut TestAppContext) {
         let outer_handle = ScrollHandle::new();
         let inner_handle = ScrollHandle::new();
-        let cx = setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
+        let cx = &mut setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
 
         // Scroll the inner element to its bottom edge (300 - 60 = 240).
         inner_handle.set_offset(point(px(0.), px(-240.)));
@@ -1248,7 +1250,7 @@ mod tests {
         let outer_handle = ScrollHandle::new();
         let inner_handle = ScrollHandle::new();
         // Inner content (40) fits its 60px viewport: nothing to scroll.
-        let cx = setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(40.));
+        let cx = &mut setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(40.));
 
         cx.simulate_event(ScrollEvent {
             position: point(px(10.), px(10.)),
@@ -1267,7 +1269,7 @@ mod tests {
     fn vertical_mask_ignores_transient_overscroll(cx: &mut TestAppContext) {
         let outer_handle = ScrollHandle::new();
         let inner_handle = ScrollHandle::new();
-        let cx = setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
+        let cx = &mut setup_nested_vertical_test(cx, &outer_handle, &inner_handle, px(300.));
 
         inner_handle.set_offset(point(px(0.), px(-240.)));
         cx.update(|window, cx| {
@@ -1334,7 +1336,7 @@ mod tests {
     fn vertical_mask_in_list_consumes_wheel_when_scrollable(cx: &mut TestAppContext) {
         let scroll_handle = ScrollHandle::new();
         let list_state = ListState::new(10, ListAlignment::Top, px(0.));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
             let list_state = list_state.clone();
             move |_, _| ListWithVerticalAreaTest {
@@ -1342,6 +1344,7 @@ mod tests {
                 list_state,
             }
         });
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -1397,9 +1400,9 @@ mod tests {
 
     fn vertical_wheel_test(
         cx: &mut TestAppContext,
-    ) -> (&mut VisualTestContext, ScrollHandle, ScrollHandle) {
+    ) -> (VisualTestContext, ScrollHandle, ScrollHandle) {
         let (strip, page) = (ScrollHandle::new(), ScrollHandle::new());
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let (strip, page) = (strip.clone(), page.clone());
             move |_, _| VerticalWheelTest { strip, page }
         });
@@ -1419,7 +1422,8 @@ mod tests {
 
     #[gpui::test]
     fn vertical_wheel_scrolls_the_strip_and_then_the_parent(cx: &mut TestAppContext) {
-        let (cx, strip, page) = vertical_wheel_test(cx);
+        let (mut cx, strip, page) = vertical_wheel_test(cx);
+        let cx = &mut cx;
         let line_height = cx.update(|window, _| window.line_height());
 
         wheel(cx, ScrollDelta::Lines(point(0., -1.)));
@@ -1443,7 +1447,8 @@ mod tests {
     fn vertical_wheel_leaves_trackpads_and_horizontal_wheels_to_the_scroller(
         cx: &mut TestAppContext,
     ) {
-        let (cx, strip, page) = vertical_wheel_test(cx);
+        let (mut cx, strip, page) = vertical_wheel_test(cx);
+        let cx = &mut cx;
         let line_height = cx.update(|window, _| window.line_height());
 
         // A vertical trackpad swipe keeps the strip's axis lock.

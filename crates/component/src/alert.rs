@@ -295,10 +295,10 @@ mod tests {
         }
     }
 
-    fn open(cx: &mut TestAppContext) -> (&mut gpui::VisualTestContext, Rc<Cell<usize>>) {
+    fn open(cx: &mut TestAppContext) -> (gpui::VisualTestContext, Rc<Cell<usize>>) {
         cx.update(crate::init);
         let closed = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let closed = closed.clone();
             move |_, _| Harness { closed }
         });
@@ -311,7 +311,8 @@ mod tests {
     /// keyboard user can reach and activate, not a bare clickable glyph.
     #[gpui::test]
     fn the_close_control_is_a_named_keyboard_button(cx: &mut TestAppContext) {
-        let (cx, closed) = open(cx);
+        let (mut cx, closed) = open(cx);
+        let cx = &mut cx;
 
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));

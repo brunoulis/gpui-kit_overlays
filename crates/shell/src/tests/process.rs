@@ -5,6 +5,7 @@
 //! `process.run`, awaits its promise, and publishes what JavaScript observed in
 //! a render snapshot.
 
+use gpui::TestBackgroundExecutorExt;
 use std::ops::Deref;
 
 use gpui::{Entity, IntoElement as _, TestAppContext, VisualTestContext};

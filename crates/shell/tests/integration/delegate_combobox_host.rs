@@ -1,5 +1,7 @@
 #![cfg(feature = "components")]
 
+use crate::support;
+
 #[path = "../../src/components/shell/delegate_combobox/mod.rs"]
 mod delegate_combobox;
 

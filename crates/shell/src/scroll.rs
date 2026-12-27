@@ -135,7 +135,11 @@ where
             .map(|this| match self.axis {
                 ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
                 ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
-                ScrollbarAxis::Both => this.overflow_scroll(),
+                // A row stretches its items' height to its own, which would
+                // hold the content to the area's height and leave nothing to
+                // scroll vertically. Start-aligned, the content keeps its
+                // height and `min_size_full` still fills the area.
+                ScrollbarAxis::Both => this.flex_row().items_start().overflow_scroll(),
             })
             // On a single-axis area gpui otherwise remaps the other axis' delta
             // onto ours, so a purely horizontal swipe scrolls this vertically.
@@ -249,8 +253,8 @@ fn render_scrollbar(
 mod tests {
     use super::*;
     use gpui::{
-        Bounds, Context, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, canvas, point, px,
+        Bounds, Context, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext, canvas, point,
+        px,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -305,12 +309,12 @@ mod tests {
         let header_bounds = Rc::new(Cell::new(None));
         let last_row_bounds = Rc::new(Cell::new(None));
         let footer_bounds = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view(|_, _| FlexItemScrollableTest {
+        let (_, mut cx) = cx.add_window_view(|_, _| FlexItemScrollableTest {
             header_bounds: header_bounds.clone(),
             last_row_bounds: last_row_bounds.clone(),
             footer_bounds: footer_bounds.clone(),
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -372,7 +376,8 @@ mod tests {
                 )
             }
         }
-        let (_, cx) = cx.add_window_view(|_, _| AlwaysShown);
+        let (_, mut cx) = cx.add_window_view(|_, _| AlwaysShown);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
@@ -384,6 +389,45 @@ mod tests {
             .h(height)
             .flex_shrink_0()
             .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).size_full())
+    }
+
+    #[gpui::test]
+    fn scrollable_on_both_axes_scrolls_each_of_them(cx: &mut TestAppContext) {
+        // Bounds from a canvas: `debug_bounds` is always `None` in release builds.
+        struct BothAxesTest {
+            content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for BothAxesTest {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(100.)).h(px(80.)).child(Scrollable::new(
+                    div()
+                        .size_full()
+                        .child(tracked_block(px(300.), &self.content_bounds).w(px(300.))),
+                    ScrollbarAxis::Both,
+                ))
+            }
+        }
+
+        let content_bounds = Rc::new(Cell::new(None));
+        let (_, mut cx) = cx.add_window_view(|_, _| BothAxesTest {
+            content_bounds: content_bounds.clone(),
+        });
+        let cx = &mut cx;
+        let mut origin_after = |dx: f32, dy: f32| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(10.), px(10.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            content_bounds.get().expect("content was laid out").origin
+        };
+        assert_eq!(origin_after(0., 0.), point(px(0.), px(0.)));
+        assert_eq!(origin_after(0., -50.), point(px(0.), px(-50.)));
+        assert_eq!(origin_after(-40., 0.), point(px(-40.), px(-50.)));
     }
 
     struct MaxHeightScrollableTest {
@@ -420,12 +464,12 @@ mod tests {
         let first_row_bounds = Rc::new(Cell::new(None));
         let last_row_bounds = Rc::new(Cell::new(None));
         let below_bounds = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view(|_, _| MaxHeightScrollableTest {
+        let (_, mut cx) = cx.add_window_view(|_, _| MaxHeightScrollableTest {
             first_row_bounds: first_row_bounds.clone(),
             last_row_bounds: last_row_bounds.clone(),
             below_bounds: below_bounds.clone(),
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -500,10 +544,10 @@ mod tests {
     #[gpui::test]
     fn scrollable_with_a_max_width_scrolls_what_overflows_it(cx: &mut TestAppContext) {
         let first_column_bounds = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view(|_, _| MaxWidthScrollableTest {
+        let (_, mut cx) = cx.add_window_view(|_, _| MaxWidthScrollableTest {
             first_column_bounds: first_column_bounds.clone(),
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);

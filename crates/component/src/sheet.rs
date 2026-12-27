@@ -349,14 +349,14 @@ mod tests {
 
     /// A window whose root renders the sheet layer, with motion reduced so
     /// the entrance animation settles on its first frame.
-    fn window(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+    fn window(cx: &mut TestAppContext) -> (VisualTestContext, Rc<Cell<usize>>) {
         cx.update(|cx| {
             crate::init(cx);
             cx.set_reduce_motion(true);
         });
         let clicks = Rc::new(Cell::new(0));
         let counter = clicks.clone();
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| SheetHost { clicks: counter });
             crate::Root::new(view, window, cx)
         });
@@ -381,7 +381,8 @@ mod tests {
     /// below it, while the overlay below still dismisses.
     #[gpui::test]
     fn a_press_on_the_title_bar_does_not_dismiss_the_sheet(cx: &mut TestAppContext) {
-        let (cx, clicks) = window(cx);
+        let (mut cx, clicks) = window(cx);
+        let cx = &mut cx;
         open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
 
         cx.simulate_click(point(px(100.), px(10.)), Modifiers::default());
@@ -406,7 +407,8 @@ mod tests {
     /// application beneath it must reach the application.
     #[gpui::test]
     fn an_overlay_less_sheet_leaves_the_application_interactive(cx: &mut TestAppContext) {
-        let (cx, clicks) = window(cx);
+        let (mut cx, clicks) = window(cx);
+        let cx = &mut cx;
         let backdrop = point(px(100.), px(60.));
 
         open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
@@ -458,13 +460,14 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let outside = cx.update(|cx| cx.focus_handle());
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let outside = outside.clone();
             move |window, cx| {
                 let view = cx.new(|_| Host { outside });
                 crate::Root::new(view, window, cx)
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, _| window.activate_window());
         cx.update(|window, cx| {
@@ -526,7 +529,8 @@ mod tests {
     /// accessibility tree: only its close button can be reached.
     #[gpui::test]
     fn a_sheet_is_a_dialog_named_by_its_title_for_assistive_technology(cx: &mut TestAppContext) {
-        let (cx, _) = window(cx);
+        let (mut cx, _) = window(cx);
+        let cx = &mut cx;
         open(cx, |sheet, _, _| sheet.title("Inspector").child("Details"));
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -568,7 +572,7 @@ mod tests {
         let (opener_for_view, show_for_view) = (opener.clone(), show_opener.clone());
         let host: Rc<std::cell::RefCell<Option<gpui::Entity<Host>>>> = Rc::default();
         let host_slot = host.clone();
-        let (_, cx) = cx.add_window_view(move |window, cx| {
+        let (_, mut cx) = cx.add_window_view(move |window, cx| {
             let view = cx.new(|_| Host {
                 opener: opener_for_view,
                 show_opener: show_for_view,
@@ -576,6 +580,7 @@ mod tests {
             *host_slot.borrow_mut() = Some(view.clone());
             crate::Root::new(view, window, cx)
         });
+        let cx = &mut cx;
         let host = host.borrow().clone().expect("the host view was created");
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| {

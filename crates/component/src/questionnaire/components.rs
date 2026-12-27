@@ -14,7 +14,7 @@ use crate::{
     icon::IconNamed as _,
     input::Input,
     kbd::Kbd,
-    styled::is_focus_visible,
+    styled::{DISABLED_OPACITY, Faded, disabled_on_fill, is_focus_visible},
 };
 
 use gpui_base::questionnaire::{
@@ -788,6 +788,20 @@ where
     T: Styled + ParentElement + StatefulInteractiveElement + gpui::prelude::FluentBuilder,
 {
     let tokens = cx.theme().semantic_tokens();
+    let border_color = if invalid {
+        tokens.colors.destructive
+    } else if selected {
+        tokens.colors.primary.opacity(0.4)
+    } else {
+        tokens.colors.input
+    };
+    let bg = if selected {
+        tokens.colors.muted
+    } else if cx.theme().is_dark() {
+        tokens.colors.input.opacity(0.2)
+    } else {
+        tokens.colors.background.opacity(0.)
+    };
     base.flex()
         .items_start()
         .gap(metrics.choice_gap)
@@ -796,26 +810,17 @@ where
         .px(metrics.choice_padding_x)
         .py(metrics.choice_padding_y)
         .border_1()
-        .border_color(if invalid {
-            tokens.colors.destructive
-        } else if selected {
-            tokens.colors.primary.opacity(0.4)
-        } else {
-            tokens.colors.input
-        })
-        .bg(if selected {
-            tokens.colors.muted
-        } else if cx.theme().is_dark() {
-            tokens.colors.input.opacity(0.2)
-        } else {
-            tokens.colors.background.opacity(0.)
-        })
+        .border_color(border_color)
+        .bg(bg)
         .rounded(metrics.choice_radius)
         .when(!disabled, |this| {
             this.hover(|style| style.bg(tokens.colors.muted.opacity(0.5)))
         })
         .when(focus_visible, |this| this.focus_ring_style(window, cx))
-        .when(disabled, |this| this.opacity(0.5))
+        .when(disabled, |this| {
+            this.border_color(border_color.opacity(DISABLED_OPACITY))
+                .bg(bg.opacity(DISABLED_OPACITY))
+        })
         .refine_style(instance_style)
         .child(indicator)
         .child(content)
@@ -854,7 +859,6 @@ impl RenderOnce for QuestionnaireChoice {
         let focus_handle = state.choice_focus_handle(&self.item, &self.value).cloned();
         let colors = cx.theme().semantic_tokens().colors;
         let radius = cx.theme().semantic_tokens().radius;
-        let indicator_background = cx.theme().input_background();
         let mono_font = cx.theme().semantic_tokens().typography.mono;
         let size = resolve_size(self.size, &self.state, cx);
         let metrics = QuestionnaireMetrics::new(size, cx);
@@ -866,6 +870,23 @@ impl RenderOnce for QuestionnaireChoice {
         let has_children = !self.children.is_empty();
         let check_path = crate::resolve_icon_path(IconName::Check.path(), cx);
 
+        let mark_color = if disabled {
+            disabled_on_fill(colors.primary_foreground, cx)
+        } else {
+            colors.primary_foreground
+        };
+        let (indicator_border, indicator_background) = match (selected, disabled) {
+            (true, false) => (colors.primary, colors.primary),
+            (true, true) => (
+                cx.theme().transparent,
+                colors.primary.opacity(DISABLED_OPACITY),
+            ),
+            (false, false) => (colors.input, cx.theme().input_background()),
+            (false, true) => (
+                colors.input.opacity(DISABLED_OPACITY),
+                cx.theme().input_background().opacity(DISABLED_OPACITY),
+            ),
+        };
         let default_indicator = || {
             div()
                 .relative()
@@ -875,16 +896,8 @@ impl RenderOnce for QuestionnaireChoice {
                 .flex_shrink_0()
                 .size(metrics.indicator_size)
                 .border_1()
-                .border_color(if selected {
-                    colors.primary
-                } else {
-                    colors.input
-                })
-                .bg(if selected {
-                    colors.primary
-                } else {
-                    indicator_background
-                })
+                .border_color(indicator_border)
+                .bg(indicator_background)
                 .when(multiple, |this| this.rounded(radius.sm))
                 .when(!multiple, |this| this.rounded(radius.full))
                 .refine_style(&self.indicator_style)
@@ -893,7 +906,7 @@ impl RenderOnce for QuestionnaireChoice {
                         svg()
                             .size(metrics.indicator_check_size)
                             .path(check_path.clone())
-                            .text_color(colors.primary_foreground),
+                            .text_color(mark_color),
                     )
                 })
                 .when(selected && !multiple, |this| {
@@ -901,7 +914,7 @@ impl RenderOnce for QuestionnaireChoice {
                         div()
                             .size(metrics.indicator_mark_size)
                             .rounded(radius.full)
-                            .bg(colors.primary_foreground),
+                            .bg(mark_color),
                     )
                 })
                 .into_any_element()
@@ -915,7 +928,14 @@ impl RenderOnce for QuestionnaireChoice {
             .child(
                 self.indicator_renderer
                     .as_ref()
-                    .map(|renderer| renderer(&choice_state, window, cx))
+                    .map(|renderer| {
+                        let indicator = renderer(&choice_state, window, cx);
+                        if disabled {
+                            Faded::new(indicator).into_any_element()
+                        } else {
+                            indicator
+                        }
+                    })
                     .unwrap_or_else(default_indicator),
             )
             .into_any_element();
@@ -925,6 +945,7 @@ impl RenderOnce for QuestionnaireChoice {
             .flex_1()
             .flex_col()
             .gap(metrics.content_gap)
+            .when(disabled, |this| this.opacity(DISABLED_OPACITY))
             .refine_style(&self.content_style)
             .when(!has_children, |this| {
                 this.child(text_style(
@@ -969,6 +990,7 @@ impl RenderOnce for QuestionnaireChoice {
         };
         let shortcut_element = div()
             .flex_shrink_0()
+            .when(disabled, |this| this.opacity(DISABLED_OPACITY))
             .mt(shortcut_offset)
             .child(
                 self.shortcut_renderer
@@ -1412,6 +1434,7 @@ questionnaire_action_part!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{
         AppContext as _, Context, Element as _, Focusable as _, KeyDownEvent, Keystroke, Render,
         TestAppContext, VisualTestContext, accesskit, px,
@@ -1476,9 +1499,9 @@ mod tests {
         cx: &mut TestAppContext,
         items: Vec<QuestionnaireItemDefinition>,
         shortcuts: Option<QuestionnaireShortcutMode>,
-    ) -> (&mut VisualTestContext, Entity<QuestionnaireState>) {
+    ) -> (VisualTestContext, Entity<QuestionnaireState>) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(move |_, cx| {
+        let (view, mut cx) = cx.add_window_view(move |_, cx| {
             let state = cx.new(|cx| {
                 let state = QuestionnaireState::new(items, cx).unwrap();
                 match shortcuts {
@@ -1503,9 +1526,9 @@ mod tests {
     fn input_visual_harness(
         cx: &mut TestAppContext,
         multiple: bool,
-    ) -> (&mut VisualTestContext, Entity<QuestionnaireState>) {
+    ) -> (VisualTestContext, Entity<QuestionnaireState>) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, mut cx) = cx.add_window_view(move |window, cx| {
             let input = cx.new(|cx| crate::input::InputState::new(window, cx));
             let state = cx.new(|cx| {
                 QuestionnaireState::new(
@@ -1537,9 +1560,9 @@ mod tests {
     fn actions_visual_harness(
         cx: &mut TestAppContext,
         override_skip_margin: bool,
-    ) -> (&mut VisualTestContext, Entity<QuestionnaireState>) {
+    ) -> (VisualTestContext, Entity<QuestionnaireState>) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
             let state = cx.new(|cx| {
                 QuestionnaireState::new(
                     vec![
@@ -1586,7 +1609,8 @@ mod tests {
 
     #[gpui::test]
     fn single_choice_group_reports_the_radio_total(cx: &mut TestAppContext) {
-        let (cx, _) = input_visual_harness(cx, false);
+        let (mut cx, _) = input_visual_harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         let json = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1608,7 +1632,7 @@ mod tests {
     #[gpui::test]
     fn progress_projects_numeric_accessibility(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|window, cx| {
             let state = cx.new(|cx| {
                 QuestionnaireState::new(
@@ -1637,7 +1661,8 @@ mod tests {
 
     #[gpui::test]
     fn actions_stay_inside_questionnaire_width(cx: &mut TestAppContext) {
-        let (cx, state) = actions_visual_harness(cx, false);
+        let (mut cx, state) = actions_visual_harness(cx, false);
+        let cx = &mut cx;
         let entity_id = state.entity_id();
         let root_id = Box::leak(format!("questionnaire-{entity_id}-root").into_boxed_str());
         let actions_id = Box::leak(format!("questionnaire-{entity_id}-actions").into_boxed_str());
@@ -1687,7 +1712,8 @@ mod tests {
 
     #[gpui::test]
     fn action_instance_style_overrides_default_trailing_anchor(cx: &mut TestAppContext) {
-        let (cx, state) = actions_visual_harness(cx, true);
+        let (mut cx, state) = actions_visual_harness(cx, true);
+        let cx = &mut cx;
         let entity_id = state.entity_id();
         let actions_id = Box::leak(format!("questionnaire-{entity_id}-actions").into_boxed_str());
         let previous_id = Box::leak(format!("questionnaire-{entity_id}-Previous").into_boxed_str());
@@ -1744,7 +1770,7 @@ mod tests {
         part_size: Option<Size>,
     ) -> gpui::Bounds<gpui::Pixels> {
         cx.update(crate::init);
-        let (_view, cx) = cx.add_window_view(move |_, cx| {
+        let (_view, mut cx) = cx.add_window_view(move |_, cx| {
             let state = cx.new(|cx| {
                 QuestionnaireState::new(
                     vec![
@@ -1761,6 +1787,7 @@ mod tests {
                 part_size,
             }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.debug_bounds("scale-choice").expect("choice rendered")
     }
@@ -1784,7 +1811,7 @@ mod tests {
 
     #[gpui::test]
     fn shortcut_guards_held_keys_before_activation(cx: &mut TestAppContext) {
-        let (cx, state) = visual_harness(
+        let (mut cx, state) = visual_harness(
             cx,
             vec![
                 QuestionnaireItemDefinition::new("choice", "Choice")
@@ -1793,6 +1820,7 @@ mod tests {
             ],
             Some(QuestionnaireShortcutMode::Letters),
         );
+        let cx = &mut cx;
 
         simulate_key(cx, "a", true, true);
         simulate_key(cx, "a", false, false);
@@ -1821,7 +1849,7 @@ mod tests {
 
     #[gpui::test]
     fn root_keyboard_preserves_navigation_and_radio_semantics(cx: &mut TestAppContext) {
-        let (cx, state) = visual_harness(
+        let (mut cx, state) = visual_harness(
             cx,
             vec![
                 QuestionnaireItemDefinition::new("first", "First")
@@ -1834,6 +1862,7 @@ mod tests {
             ],
             None,
         );
+        let cx = &mut cx;
 
         simulate_key(cx, "right", false, false);
         cx.update(|_, cx| {
@@ -1873,7 +1902,8 @@ mod tests {
 
     #[gpui::test]
     fn empty_input_enter_stays_put_and_arrows_move_to_answers(cx: &mut TestAppContext) {
-        let (cx, state) = input_visual_harness(cx, false);
+        let (mut cx, state) = input_visual_harness(cx, false);
+        let cx = &mut cx;
         focus_input(cx, &state, "first");
 
         simulate_key(cx, "enter", false, false);
@@ -1960,7 +1990,8 @@ mod tests {
 
     #[gpui::test]
     fn filled_group_input_keeps_text_editing_directions(cx: &mut TestAppContext) {
-        let (cx, state) = input_visual_harness(cx, true);
+        let (mut cx, state) = input_visual_harness(cx, true);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             state
                 .update(cx, |state, cx| {
@@ -2049,12 +2080,12 @@ mod tests {
     fn choose_harness(
         cx: &mut TestAppContext,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         Entity<ChooseHarness>,
         Entity<QuestionnaireState>,
     ) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, mut cx) = cx.add_window_view(|window, cx| {
             let input = cx.new(|cx| crate::input::InputState::new(window, cx));
             let state = cx.new(|cx| {
                 QuestionnaireState::new(
@@ -2154,7 +2185,8 @@ mod tests {
 
     #[gpui::test]
     fn clicking_a_single_choice_shows_it_then_advances(cx: &mut TestAppContext) {
-        let (cx, view, state) = choose_harness(cx);
+        let (mut cx, view, state) = choose_harness(cx);
+        let cx = &mut cx;
 
         click_choice(cx, "first", "alpha");
         cx.run_until_parked();
@@ -2198,7 +2230,8 @@ mod tests {
 
     #[gpui::test]
     fn shortcuts_and_space_advance_while_arrows_only_move(cx: &mut TestAppContext) {
-        let (cx, _, state) = choose_harness(cx);
+        let (mut cx, _, state) = choose_harness(cx);
+        let cx = &mut cx;
 
         focus_choice(cx, &state, "first", "alpha");
         press(cx, "down");

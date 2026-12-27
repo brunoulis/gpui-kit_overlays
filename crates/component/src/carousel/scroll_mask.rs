@@ -175,7 +175,7 @@ impl Element for CarouselScrollMask {
                 }
 
                 let line_height = window.line_height();
-                let mut delta = event.delta.pixel_delta(line_height);
+                let mut delta = event.delta.pixel_delta(line_height, bounds.size);
                 let precise = event.delta.precise();
                 if precise {
                     ongoing_scroll
@@ -257,6 +257,7 @@ fn caller_id() -> ElementId {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::Cell, rc::Rc};
 
     use gpui::{
@@ -313,12 +314,12 @@ mod tests {
         cx.update(crate::init);
         let state = cx.update(|cx| cx.new(|_| CarouselState::new(2)));
         let clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let state = state.clone();
             let clicks = clicks.clone();
             move |_, _| ButtonDragHarness { state, clicks }
         });
-        let cx: &mut VisualTestContext = cx;
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
@@ -382,9 +383,9 @@ mod tests {
     fn nested_vertical_carousel<'a>(
         cx: &'a mut TestAppContext,
         state: &Entity<CarouselState>,
-    ) -> (ScrollHandle, &'a mut VisualTestContext) {
+    ) -> (ScrollHandle, VisualTestContext) {
         let outer_handle = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let state = state.clone();
             let outer_handle = outer_handle.clone();
             move |_, _| NestedVerticalCarouselHarness {
@@ -423,7 +424,8 @@ mod tests {
                     .with_selected_index(1)
             })
         });
-        let (outer_handle, cx) = nested_vertical_carousel(cx, &state);
+        let (outer_handle, mut cx) = nested_vertical_carousel(cx, &state);
+        let cx = &mut cx;
 
         wheel_line(cx, -1.);
 
@@ -438,7 +440,8 @@ mod tests {
     fn vertical_carousel_keeps_a_wheel_burst_away_from_the_parent(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let state = cx.update(|cx| cx.new(|_| CarouselState::new(2).with_axis(Axis::Vertical)));
-        let (outer_handle, cx) = nested_vertical_carousel(cx, &state);
+        let (outer_handle, mut cx) = nested_vertical_carousel(cx, &state);
+        let cx = &mut cx;
 
         // One notch steps once; the rest of its burst stays here.
         wheel_line(cx, -1.);
@@ -464,7 +467,8 @@ mod tests {
     fn vertical_carousel_owns_a_trackpad_gesture_until_it_ends(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let state = cx.update(|cx| cx.new(|_| CarouselState::new(2).with_axis(Axis::Vertical)));
-        let (outer_handle, cx) = nested_vertical_carousel(cx, &state);
+        let (outer_handle, mut cx) = nested_vertical_carousel(cx, &state);
+        let cx = &mut cx;
 
         // The swipe overshoots the last item; the leftover stays here.
         swipe(cx, -50., TouchPhase::Started);

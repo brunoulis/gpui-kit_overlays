@@ -2,13 +2,17 @@ use std::{rc::Rc, time::Duration};
 
 use crate::{
     ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, Theme,
-    icon::IconNamed, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip, v_flex,
+    icon::IconNamed,
+    styled::{DISABLED_OPACITY, disabled_on_fill, is_focus_visible},
+    text::Text,
+    tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative, rems, svg,
+    AnyElement, App, Background, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems, svg,
 };
 use gpui_base::{CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring};
 
@@ -234,7 +238,7 @@ pub(crate) fn checkbox_check_icon(
         cx,
     );
     let color = if disabled {
-        cx.theme().primary_foreground.opacity(0.5)
+        disabled_on_fill(cx.theme().primary_foreground, cx)
     } else {
         cx.theme().primary_foreground
     };
@@ -301,24 +305,18 @@ impl RenderOnce for Checkbox {
 
         let unchecked_border = unchecked_border_color(cx.theme());
         let checked_color = cx.theme().primary;
-        let disabled_indicator_color = if filled {
-            checked_color.opacity(0.5)
+        let (disabled_border, disabled_bg): (_, Background) = if filled {
+            (cx.theme().transparent, cx.theme().tokens.primary.into())
         } else {
-            unchecked_border.opacity(0.5)
+            (
+                unchecked_border.opacity(DISABLED_OPACITY),
+                cx.theme().input_background().into(),
+            )
         };
         let radius = cx.theme().radius.min(px(4.));
-        let disabled_text_color = cx.theme().muted_foreground;
-        let instance_style = self.style.clone();
         base.role(self.role)
             .state(state)
             .disabled(self.disabled)
-            .styles(|styles| {
-                styles.disabled(|style| {
-                    style
-                        .text_color(disabled_text_color)
-                        .refine_style(&instance_style)
-                })
-            })
             .tab_stop(self.tab_stop)
             .tab_index(self.tab_index)
             .track_focus(&focus_handle)
@@ -376,8 +374,8 @@ impl RenderOnce for Checkbox {
                             })
                             .disabled(|style| {
                                 style
-                                    .border_color(disabled_indicator_color)
-                                    .when(filled, |style| style.bg(disabled_indicator_color))
+                                    .border_color(disabled_border)
+                                    .bg(disabled_bg.opacity(DISABLED_OPACITY))
                             })
                     })
                     .child(checkbox_check_icon(
@@ -400,15 +398,13 @@ impl RenderOnce for Checkbox {
                         .overflow_hidden()
                         .line_height(relative(1.25))
                         .gap_1()
+                        .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
                         .map(|this| {
                             if let Some(label) = self.label {
                                 this.child(
                                     div()
                                         .size_full()
                                         .text_color(cx.theme().foreground)
-                                        .when(self.disabled, |this| {
-                                            this.text_color(cx.theme().muted_foreground)
-                                        })
                                         .child(label),
                                 )
                             } else {
@@ -496,11 +492,11 @@ mod tests {
     fn harness(
         cx: &mut TestAppContext,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    ) -> (VisualTestContext, Rc<Cell<usize>>, Rc<Cell<usize>>) {
         cx.update(crate::init);
         let clicks = Rc::new(Cell::new(0));
         let parent_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             let parent_clicks = parent_clicks.clone();
             move |_, _| CheckboxHarness {
@@ -526,7 +522,8 @@ mod tests {
 
     #[gpui::test]
     fn facade_pointer_activation_fires_once_without_moving_focus(cx: &mut TestAppContext) {
-        let (cx, clicks, _) = harness(cx, false);
+        let (mut cx, clicks, _) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
         assert_eq!(clicks.get(), 1);
@@ -535,7 +532,8 @@ mod tests {
 
     #[gpui::test]
     fn facade_supports_tab_enter_and_space(cx: &mut TestAppContext) {
-        let (cx, clicks, _) = harness(cx, false);
+        let (mut cx, clicks, _) = harness(cx, false);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| assert!(window.focused(cx).is_some()));
 
@@ -547,7 +545,8 @@ mod tests {
 
     #[gpui::test]
     fn facade_disabled_is_inert_and_pointer_activation_bubbles(cx: &mut TestAppContext) {
-        let (cx, clicks, parent_clicks) = harness(cx, true);
+        let (mut cx, clicks, parent_clicks) = harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
         assert_eq!(clicks.get(), 0);
@@ -572,7 +571,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| ContentHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| ContentHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let bounds = cx
@@ -602,7 +602,8 @@ mod tests {
                 None
             });
         });
-        let (_, cx) = cx.add_window_view(|_, _| CheckedHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| CheckedHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert!(
@@ -631,7 +632,8 @@ mod tests {
                 None
             });
         });
-        let (_, cx) = cx.add_window_view(|_, _| MixedHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| MixedHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let asked = asked.borrow();
@@ -663,10 +665,11 @@ mod tests {
 
         cx.update(crate::init);
         let requested = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let requested = requested.clone();
             move |_, _| MixedHarness { requested }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
@@ -697,7 +700,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| MixedHarness);
+        let (_, mut cx) = cx.add_window_view(|_, _| MixedHarness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.update(|window, _| {
@@ -770,7 +774,8 @@ mod tests {
         }
 
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // The indicator centers on the first line of the label, so a one-line

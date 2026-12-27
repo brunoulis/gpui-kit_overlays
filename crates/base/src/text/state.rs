@@ -2,6 +2,7 @@ use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{
+    collections::HashMap,
     ops::{Range, RangeInclusive},
     pin::Pin,
     rc::Rc,
@@ -26,15 +27,16 @@ use crate::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, LinkFn, MarkdownExtensions,
         RangeHighlight, RangeHighlightError, RenderedText, SourceHit, TableActionsFn,
         TaskToggleHandlerFn, TextViewStyle,
-        document::ParsedDocument,
+        document::{ParsedDocument, document_column},
         editor_host::CaretAffinity,
         format, hit_test,
-        node::{self, NodeContext},
+        node::{DocumentRenderConfig, LinkMark, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
         },
         selection_adapter::TextViewSelectionAdapter,
         stream_fade::{StreamFadeTracker, TextViewMotion},
+        text_view::ImageSourceFn,
     },
     touch_selection::caret_line_box,
     v_flex,
@@ -137,7 +139,7 @@ pub struct TextViewState {
     pub(super) code_block_actions: Option<std::sync::Arc<CodeBlockActionsFn>>,
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
-    pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
+    pub(super) image_source: Option<std::sync::Arc<ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     // Only views with a selection handler build reports.
     reports_selection: bool,
@@ -222,32 +224,7 @@ impl TextViewState {
     fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
-
-        let (tx, rx) = unbounded::<UpdateOptions>();
-        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
-        let _receive_task = cx.spawn({
-            async move |weak_self, cx| {
-                while let Ok(parsed_update) = rx_result.recv().await {
-                    // A result that commits nothing — the background parser
-                    // acknowledging a synchronous parse — leaves the state
-                    // alone: updating it would tell GPUI Fast's retained
-                    // views that read it that it changed.
-                    let Ok(commits) =
-                        weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
-                    else {
-                        break;
-                    };
-                    if !commits {
-                        continue;
-                    }
-                    _ = weak_self.update(cx, |state, cx| {
-                        state.commit_parsed_update(parsed_update, cx);
-                    });
-                }
-            }
-        });
-
-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        let (tx, _parse_task, _receive_task) = Self::spawn_parser(format, cx);
 
         let mut this = Self {
             entity_id: cx.entity_id(),
@@ -293,7 +270,7 @@ impl TextViewState {
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),
             selection_adapter,
-            parsed_content: Default::default(),
+            parsed_content: ParsedContent::default(),
             stream_fade: StreamFadeTracker::default(),
             fade_tick: None,
             format,
@@ -313,8 +290,63 @@ impl TextViewState {
             _parse_task,
             _receive_task,
         };
-        this.increment_update(&text, false, cx);
+        this.increment_update(text, false, cx);
         this
+    }
+
+    /// Spawns the background parser and the task that commits its results.
+    fn spawn_parser(
+        format: TextViewFormat,
+        cx: &mut Context<Self>,
+    ) -> (Sender<UpdateOptions>, Task<()>, Task<()>) {
+        let (tx, rx) = unbounded::<UpdateOptions>();
+        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
+        let receive_task = cx.spawn({
+            async move |weak_self, cx| {
+                while let Ok(parsed_update) = rx_result.recv().await {
+                    // A result that commits nothing — the background parser
+                    // acknowledging a synchronous parse — leaves the state
+                    // alone: updating it would tell GPUI Fast's retained
+                    // views that read it that it changed.
+                    let Ok(commits) =
+                        weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
+                    else {
+                        break;
+                    };
+                    if !commits {
+                        continue;
+                    }
+                    _ = weak_self.update(cx, |state, cx| {
+                        state.commit_parsed_update(parsed_update, cx);
+                    });
+                }
+            }
+        });
+        let parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        (tx, parse_task, receive_task)
+    }
+
+    /// The current format and source, for synchronous measurement.
+    pub(super) fn measurement_source(&self) -> (TextViewFormat, SharedString) {
+        (self.format, SharedString::from(self.text.as_str()))
+    }
+
+    /// Installs `content` for a full replacement of the document.
+    fn install_replaced_document(&mut self, content: ParsedContent, cx: &mut Context<Self>) {
+        // Old blocks may still be shared with retained text or parser state.
+        self.parsed_content.document.clear_selection();
+        self.reconcile_range_highlights(&content.document, self.revision, false);
+        self.stream_fade.record(
+            &self.parsed_content.document,
+            &content.document,
+            Instant::now(),
+        );
+        self.parsed_content = content;
+        self.parsed_error = None;
+        self.invalidate_measured_heights();
+        if !self.is_selecting {
+            self.reset_selection_and_adapter(cx);
+        }
     }
 
     /// Get the text content.
@@ -622,20 +654,7 @@ impl TextViewState {
         // background parser, bounding synchronous parser input on the UI thread.
         if parse_synchronously {
             match parse_content(self.format, ParsedContent::default(), &update_options) {
-                Ok(content) => {
-                    self.reconcile_range_highlights(&content.document, self.revision, false);
-                    self.stream_fade.record(
-                        &self.parsed_content.document,
-                        &content.document,
-                        Instant::now(),
-                    );
-                    self.parsed_content = content;
-                    self.parsed_error = None;
-                    self.invalidate_measured_heights();
-                    if !self.is_selecting {
-                        self.reset_selection_and_adapter(cx);
-                    }
-                }
+                Ok(content) => self.install_replaced_document(content, cx),
                 Err(err) => {
                     self.stream_fade.discard_pending();
                     self.parsed_error = Some(err);
@@ -1448,28 +1467,24 @@ impl Render for TextViewState {
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
         // Built every frame, so everything in it is shared, not copied.
-        let node_cx = NodeContext {
-            offset: self.parsed_content.node_cx.offset,
-            link_refs: self.parsed_content.node_cx.link_refs.clone(),
-            footnotes: Default::default(),
+        let mut node_cx = DocumentRenderConfig {
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
             table_actions: self.table_actions.clone(),
-            link_click_handler: self.link_click_handler.clone(),
-            link_hook: self.link_hook.clone(),
-            task_toggle_handler: self.task_toggle_handler.clone(),
             image_source: self.image_source.clone(),
-            markdown_extensions: self.markdown_extensions.clone(),
-            stream_fade,
-            range_highlights: self.range_highlights.clone(),
-            foregrounds: Default::default(),
-            reveal,
-            body_font_size,
-        };
+        }
+        .to_node_context(self.markdown_extensions.clone());
+        node_cx.link_refs = self.parsed_content.link_refs.clone();
+        node_cx.link_click_handler = self.link_click_handler.clone();
+        node_cx.link_hook = self.link_hook.clone();
+        node_cx.task_toggle_handler = self.task_toggle_handler.clone();
+        node_cx.stream_fade = stream_fade;
+        node_cx.range_highlights = self.range_highlights.clone();
+        node_cx.reveal = reveal;
+        node_cx.body_font_size = body_font_size;
 
-        let content = v_flex()
-            .w_full()
+        let content = document_column()
             // Clamped content must keep its natural height: stretching it to
             // the capped box would hide the overflow the clamp has to measure.
             .when(self.max_lines.is_none(), |this| this.h_full())
@@ -1550,7 +1565,20 @@ impl Render for TextViewState {
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct ParsedContent {
     pub(crate) document: ParsedDocument,
-    pub(crate) node_cx: node::NodeContext,
+    /// The document's link definitions by identifier, which its reference
+    /// links resolve through; `None` when it defines none.
+    pub(crate) link_refs: Option<Arc<HashMap<SharedString, LinkMark>>>,
+}
+
+impl ParsedContent {
+    /// Whether text appended to this content has to be parsed together with
+    /// all of it rather than from its last block: see
+    /// [`ParsedDocument::parses_whole`]. A link definition reaches the whole
+    /// source as well: `[text][id]` is a link only when parsed with the
+    /// definition of `id`, wherever that is.
+    fn parses_whole(&self) -> bool {
+        self.document.parses_whole() || self.link_refs.is_some()
+    }
 }
 
 struct UpdateFuture {
@@ -1585,11 +1613,14 @@ impl Future for UpdateFuture {
                     let hit_coalesce_budget =
                         merge_pending_options(&mut options, self.rx.as_ref().get_ref());
 
+                    let extends_whole = self.content.parses_whole();
                     let res = parse_content(self.format, self.content.clone(), &options);
                     if let Ok(content) = &res {
                         self.content = content.clone();
                     }
-                    _ = self.tx_result.try_send(ParsedUpdate::new(&options, res));
+                    _ = self
+                        .tx_result
+                        .try_send(ParsedUpdate::new(&options, extends_whole, res));
                     if hit_coalesce_budget {
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
@@ -1630,7 +1661,7 @@ struct ParsedUpdate {
     revision: usize,
     full_parse: bool,
     /// Whether the text was only appended to, but parsed whole: see
-    /// [`ParsedDocument::parses_whole`]. Such an update is a full parse whose
+    /// [`ParsedContent::parses_whole`]. Such an update is a full parse whose
     /// blocks before the appended text are where they were.
     whole_append: bool,
     selection_compatible: bool,
@@ -1639,12 +1670,15 @@ struct ParsedUpdate {
 }
 
 impl ParsedUpdate {
-    /// The update `result` makes, the parse of `options`.
-    fn new(options: &UpdateOptions, result: Result<ParsedContent, SharedString>) -> Self {
-        let whole_append = options.append
-            && result
-                .as_ref()
-                .is_ok_and(|content| content.document.parses_whole());
+    /// The update `result` makes, the parse of `options`. `extends_whole` is
+    /// whether the content before it had to be parsed whole.
+    fn new(
+        options: &UpdateOptions,
+        extends_whole: bool,
+        result: Result<ParsedContent, SharedString>,
+    ) -> Self {
+        let whole_append =
+            options.append && (extends_whole || result.as_ref().is_ok_and(|c| c.parses_whole()));
         Self {
             revision: options.revision,
             full_parse: !options.append || whole_append,
@@ -1679,6 +1713,28 @@ fn merge_pending_options(options: &mut UpdateOptions, rx: &Receiver<UpdateOption
     true
 }
 
+/// Parses a document on the calling thread for layout measurement.
+///
+/// The returned content keeps link definitions, footnotes and custom node
+/// payloads, unlike the public block-only `parse_markdown` helper.
+pub(super) fn parse_content_synchronously(
+    format: TextViewFormat,
+    source: &str,
+    markdown_extensions: Arc<MarkdownExtensions>,
+) -> Result<ParsedContent, SharedString> {
+    parse_content(
+        format,
+        ParsedContent::default(),
+        &UpdateOptions {
+            revision: 0,
+            pending_text: source.to_string(),
+            append: false,
+            mode: ParseMode::Replace,
+            markdown_extensions,
+        },
+    )
+}
+
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -1689,7 +1745,7 @@ fn parse_content(
         ..NodeContext::default()
     };
 
-    if options.append && content.document.parses_whole() {
+    if options.append && content.parses_whole() {
         return parse_whole_append(content, options);
     }
 
@@ -1727,9 +1783,9 @@ fn parse_content(
     }?;
 
     if options.append {
-        // The appended text defines a footnote, whose references may come
-        // before it.
-        if new_document.parses_whole() {
+        // The appended text defines a footnote or a link, whose references
+        // may come before it.
+        if new_document.parses_whole() || node_cx.link_refs.is_some() {
             return parse_whole_append(content, options);
         }
         let blocks = Arc::make_mut(&mut content.document.blocks);
@@ -1741,6 +1797,7 @@ fn parse_content(
             format!("{}{}", content.document.source, options.pending_text).into();
     } else {
         content.document = new_document;
+        content.link_refs = node_cx.link_refs;
     }
 
     Ok(content)
@@ -1748,7 +1805,7 @@ fn parse_content(
 
 /// Parses the Markdown of `content` together with the text `options` appends,
 /// for a source that has to be parsed whole (see
-/// [`ParsedDocument::parses_whole`]).
+/// [`ParsedContent::parses_whole`]).
 ///
 /// Each block that comes out as it was is kept, with its selection and the
 /// layout drawn for it, as an append keeps the blocks it does not parse
@@ -1772,6 +1829,8 @@ fn parse_whole_append(
         }
     }
     content.document = document;
+    // The whole source was parsed, so these are all the document's definitions.
+    content.link_refs = node_cx.link_refs;
     Ok(content)
 }
 
@@ -1779,12 +1838,13 @@ fn parse_whole_append(
 mod tests {
     use super::*;
     use crate::text::{
-        MarkdownNode,
+        MarkdownNode, node,
         node::{BlockNode, Span},
     };
     use gpui::{Entity, TestAppContext};
 
     mod stream_fade {
+        use gpui::TestBackgroundExecutorExt;
         use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
 
         use gpui::{Entity, TestAppContext};
@@ -2063,7 +2123,8 @@ mod tests {
             }
 
             let state = fading_state("hello", cx);
-            let (_, cx) = cx.add_window_view(|_, _| FadeRoot(state.clone()));
+            let (_, mut cx) = cx.add_window_view(|_, _| FadeRoot(state.clone()));
+            let cx = &mut cx;
             let notifies = Rc::new(Cell::new(0));
             let _subscription = cx.update(|_, cx| {
                 let notifies = notifies.clone();
@@ -2071,29 +2132,29 @@ mod tests {
             });
 
             state.update(cx, |state, cx| state.push_str(" world", cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let before = notifies.get();
 
             cx.executor().advance_clock(STREAM_FADE_TICK / 2);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(notifies.get(), before);
 
             // Each tick repaints once, and that frame schedules the next tick.
             for tick in 1..=3 {
                 cx.executor().advance_clock(STREAM_FADE_TICK);
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 assert_eq!(notifies.get(), before + tick);
             }
 
             // Replacing the text drops the fade, so the ticks stop.
             state.update(cx, |state, cx| state.set_text("other", cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.executor().advance_clock(STREAM_FADE_TICK);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let after = notifies.get();
             cx.executor().advance_clock(STREAM_FADE_TICK * 10);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(notifies.get(), after);
             assert!(state.read_with(cx, |state, _| state.fade_tick.is_none()));
         }
@@ -2252,8 +2313,9 @@ mod tests {
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         };
+        let extends_whole = baseline.parses_whole();
         let result = parse_content(TextViewFormat::Markdown, baseline, &options);
-        ParsedUpdate::new(&options, result)
+        ParsedUpdate::new(&options, extends_whole, result)
     }
 
     #[gpui::test]
@@ -2529,6 +2591,53 @@ mod tests {
             "Intro with a note1 and another2.\nA paragraph.\nAfter the notes1.\n\
              The first note. ↩ ↩2\nThe second note. ↩\n"
         );
+    }
+
+    #[gpui::test]
+    fn streaming_link_definitions_matches_a_full_parse(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+
+        for (first, chunks) in [
+            // The definition comes after the reference, split in its URL.
+            (
+                "See [the docs][d].\n\nMore",
+                &[" text.\n\n", "[d]: https://exa", "mple.com/guide"][..],
+            ),
+            // The definition comes before the reference.
+            (
+                "[d]: https://example.com/guide\n\nText",
+                &[" first.\n\nSee [the", " docs][d]."][..],
+            ),
+            // What looked like a definition turns out to be a paragraph.
+            (
+                "See [the docs][d].\n\n[d]: https://example.com",
+                &[" is where", " they are."][..],
+            ),
+        ] {
+            let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(first, cx)));
+            cx.run_until_parked();
+            let mut text = first.to_string();
+            for chunk in chunks {
+                text.push_str(chunk);
+                streamed.update(cx, |state, cx| state.push_str(chunk, cx));
+                cx.run_until_parked();
+            }
+
+            let parsed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+            cx.run_until_parked();
+            assert_eq!(
+                parsed_blocks(&streamed, cx),
+                parsed_blocks(&parsed, cx),
+                "{text}"
+            );
+            let link_refs = |state: &Entity<TextViewState>, cx: &mut TestAppContext| {
+                state.read_with(cx, |state, _| state.parsed_content.link_refs.clone())
+            };
+            assert!(
+                link_refs(&streamed, cx) == link_refs(&parsed, cx),
+                "{text}: the definitions differ"
+            );
+        }
     }
 
     #[gpui::test]
@@ -2913,6 +3022,68 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// Link definitions travel with the parsed content so the render context
+    /// resolves reference links, and appends keep the ones already parsed.
+    #[gpui::test]
+    fn parsed_content_keeps_link_definitions(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("see [a][first]", cx)));
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert!(
+                state.parsed_content.link_refs.is_none(),
+                "no definition was written yet"
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[first]: https://first.example", cx)
+        });
+        cx.run_until_parked();
+        let url = |state: &TextViewState, identifier: &str| {
+            state
+                .parsed_content
+                .link_refs
+                .as_ref()?
+                .get(identifier)
+                .map(|link| link.url.to_string())
+        };
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string())
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[second]: https://second.example", cx)
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string()),
+                "an append kept the definitions parsed before it"
+            );
+            assert_eq!(
+                url(state, "second"),
+                Some("https://second.example".to_string())
+            );
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str("\n\n[first]: https://redefined.example", cx)
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                url(state, "first"),
+                Some("https://first.example".to_string()),
+                "a later definition did not replace the first"
+            );
+        });
     }
 
     #[gpui::test]
@@ -3373,9 +3544,10 @@ mod tests {
             cx.update(crate::init);
             let markdown = "wrapping text with `inline code` and a [link](https://x.y) \
                             that wraps\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nlet x = 1;\n```";
-            let (root, cx) = cx.add_window_view(|_, cx| Root {
+            let (root, mut cx) = cx.add_window_view(|_, cx| Root {
                 state: cx.new(|cx| TextViewState::markdown(markdown, cx)),
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             let state = root.read_with(cx, |root, _| root.state.clone());
             let text = state.read_with(cx, |state, _| state.rendered_text().as_str().to_string());
@@ -3606,9 +3778,10 @@ mod tests {
 
             cx.update(crate::init);
             let markdown = "hello **world** and `code` &amp; more";
-            let (root, cx) = cx.add_window_view(|_, cx| SelectionRoot {
+            let (root, mut cx) = cx.add_window_view(|_, cx| SelectionRoot {
                 state: cx.new(|cx| TextViewState::markdown(markdown, cx)),
             });
+            let cx = &mut cx;
             cx.run_until_parked();
             let state = root.read_with(cx, |root, _| root.state.clone());
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3667,6 +3840,7 @@ mod tests {
     }
 
     mod reveal_range {
+        use gpui::TestBackgroundExecutorExt;
         use gpui::{
             Entity, InteractiveElement as _, ListAlignment, ListState, ScrollHandle,
             StatefulInteractiveElement as _, TestAppContext, VisualTestContext, div, list,
@@ -3751,15 +3925,15 @@ mod tests {
             markdown: &str,
             container: Container,
             cx: &'a mut TestAppContext,
-        ) -> (Entity<TextViewState>, &'a mut VisualTestContext) {
+        ) -> (Entity<TextViewState>, VisualTestContext) {
             cx.update(crate::init);
-            let (root, cx) = cx.add_window_view(|_, cx| Root {
+            let (root, mut cx) = cx.add_window_view(|_, cx| Root {
                 state: cx.new(|cx| TextViewState::markdown(markdown, cx)),
                 container,
             });
             cx.run_until_parked();
-            draw(cx);
-            let state = root.read_with(cx, |root, _| root.state.clone());
+            draw(&mut cx);
+            let state = root.read_with(&cx, |root, _| root.state.clone());
             (state, cx)
         }
 
@@ -3818,7 +3992,8 @@ mod tests {
 
         #[gpui::test]
         fn a_scrollable_view_scrolls_to_an_offscreen_block(cx: &mut TestAppContext) {
-            let (state, cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let (state, mut cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "paragraph 150", cx);
             assert!(!is_pending(&state, cx));
             let top = scroll_top(&state, cx);
@@ -3831,7 +4006,8 @@ mod tests {
 
         #[gpui::test]
         fn an_append_adding_blocks_keeps_the_scroll_position(cx: &mut TestAppContext) {
-            let (state, cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let (state, mut cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "paragraph 100", cx);
             let top = scroll_top(&state, cx);
             assert!(top.item_ix > 0, "{top:?}");
@@ -3849,7 +4025,8 @@ mod tests {
         #[gpui::test]
         fn an_append_to_footnotes_keeps_the_scroll_position(cx: &mut TestAppContext) {
             let text = format!("{}\n\nnoted[^a] and[^b]\n\n[^a]: First.", paragraphs(200));
-            let (state, cx) = window(&text, Container::Scrollable, cx);
+            let (state, mut cx) = window(&text, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "paragraph 100", cx);
             let top = scroll_top(&state, cx);
             assert!(top.item_ix > 0, "{top:?}");
@@ -3877,7 +4054,8 @@ mod tests {
                 "Intro.\n\nNoted[^n].\n\n{}\n\n[^n]: The note.",
                 paragraphs(200)
             );
-            let (state, cx) = window(&text, Container::Scrollable, cx);
+            let (state, mut cx) = window(&text, Container::Scrollable, cx);
+            let cx = &mut cx;
             let follow = |url: &str, cx: &mut VisualTestContext| {
                 let followed = state.update(cx, |state, cx| state.reveal_link_target(url, cx));
                 for _ in 0..3 {
@@ -3904,7 +4082,8 @@ mod tests {
         #[gpui::test]
         fn clicking_a_footnote_reference_opens_no_url(cx: &mut TestAppContext) {
             let text = format!("[^n] noted.\n\n{}\n\n[^n]: The note.", paragraphs(200));
-            let (state, cx) = window(&text, Container::Scrollable, cx);
+            let (state, mut cx) = window(&text, Container::Scrollable, cx);
+            let cx = &mut cx;
 
             // The raised `1` at the start of the first line.
             cx.simulate_click(gpui::point(px(3.), px(6.)), gpui::Modifiers::default());
@@ -3912,14 +4091,15 @@ mod tests {
                 draw(cx);
             }
 
-            assert_eq!(cx.opened_url(), None);
+            assert_eq!(cx.platform().opened_url(), None);
             let top = scroll_top(&state, cx);
             assert!(top.item_ix > 190, "{top:?}");
         }
 
         #[gpui::test]
         fn a_scrollable_view_scrolls_to_a_line_inside_a_long_paragraph(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(400), Container::Scrollable, cx);
+            let (state, mut cx) = window(&words(400), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "w390", cx);
             assert!(!is_pending(&state, cx));
             let top = scroll_top(&state, cx);
@@ -3929,7 +4109,8 @@ mod tests {
 
         #[gpui::test]
         fn revealing_a_visible_line_does_not_scroll(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(400), Container::Scrollable, cx);
+            let (state, mut cx) = window(&words(400), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "w200", cx);
             let top = scroll_top(&state, cx);
             assert!(top.offset_in_item > px(0.), "{top:?}");
@@ -3948,7 +4129,8 @@ mod tests {
         #[gpui::test]
         fn an_enclosing_list_scrolls_to_a_line_of_a_fit_content_view(cx: &mut TestAppContext) {
             let outer = ListState::new(2, ListAlignment::Top, px(1000.));
-            let (state, cx) = window(&words(400), Container::List(outer.clone()), cx);
+            let (state, mut cx) = window(&words(400), Container::List(outer.clone()), cx);
+            let cx = &mut cx;
             reveal(&state, "w390", cx);
             assert!(!is_pending(&state, cx));
             let top = outer.logical_scroll_top();
@@ -3959,7 +4141,8 @@ mod tests {
         #[gpui::test]
         fn on_reveal_scrolls_a_container_that_ignores_scroll_requests(cx: &mut TestAppContext) {
             let handle = ScrollHandle::new();
-            let (state, cx) = window(&words(400), Container::Div(handle.clone()), cx);
+            let (state, mut cx) = window(&words(400), Container::Div(handle.clone()), cx);
+            let cx = &mut cx;
             reveal(&state, "w390", cx);
             assert!(!is_pending(&state, cx));
             assert!(handle.offset().y < px(-100.), "{:?}", handle.offset());
@@ -3967,7 +4150,8 @@ mod tests {
 
         #[gpui::test]
         fn a_reveal_that_cannot_be_shown_gives_up(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(4000), Container::Fixed, cx);
+            let (state, mut cx) = window(&words(4000), Container::Fixed, cx);
+            let cx = &mut cx;
             reveal(&state, "w3990", cx);
             assert!(is_pending(&state, cx));
             for _ in 0..10 {
@@ -3978,7 +4162,8 @@ mod tests {
 
         #[gpui::test]
         fn a_reveal_not_carried_out_in_time_is_dropped(cx: &mut TestAppContext) {
-            let (state, cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let (state, mut cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let cx = &mut cx;
             request(&state, "paragraph 150", cx, |_, cx| {
                 cx.background_executor()
                     .advance_clock(std::time::Duration::from_secs(2))
@@ -3990,7 +4175,8 @@ mod tests {
 
         #[gpui::test]
         fn an_empty_range_reveals_its_line(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(400), Container::Scrollable, cx);
+            let (state, mut cx) = window(&words(400), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "w390", cx);
             let top = scroll_top(&state, cx);
             // A position on a visible line leaves the view where it is.
@@ -4012,7 +4198,8 @@ mod tests {
 
         #[gpui::test]
         fn a_position_after_the_last_character_reveals_its_line(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(400), Container::Scrollable, cx);
+            let (state, mut cx) = window(&words(400), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "w399", cx);
             let top = scroll_top(&state, cx);
             assert!(top.offset_in_item > px(1000.), "{top:?}");
@@ -4064,7 +4251,8 @@ mod tests {
 
         #[gpui::test]
         fn the_end_of_the_text_and_its_separators_reveal_the_last_line(cx: &mut TestAppContext) {
-            let (state, cx) = window(&words(400), Container::Scrollable, cx);
+            let (state, mut cx) = window(&words(400), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "w399", cx);
             let top = scroll_top(&state, cx);
             assert!(top.offset_in_item > px(1000.), "{top:?}");
@@ -4097,7 +4285,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             let markdown = format!("{}\n\n{second}", words(400));
-            let (state, cx) = window(&markdown, Container::Scrollable, cx);
+            let (state, mut cx) = window(&markdown, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "v399", cx);
             assert_eq!(scroll_top(&state, cx).item_ix, 1);
             // The end of the first paragraph, on the separator after it.
@@ -4129,7 +4318,8 @@ mod tests {
         #[gpui::test]
         fn revealing_a_visible_block_does_not_scroll(cx: &mut TestAppContext) {
             let markdown = format!("{}\n\n<div>html</div>\n\n{}", words(400), words(400));
-            let (state, cx) = window(&markdown, Container::Scrollable, cx);
+            let (state, mut cx) = window(&markdown, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "html", cx);
             // Still in view a little further down.
             state.update(cx, |state, _| state.list_state.scroll_by(px(30.)));
@@ -4153,7 +4343,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            let (state, cx) = window(&markdown, Container::Scrollable, cx);
+            let (state, mut cx) = window(&markdown, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "c390", cx);
             assert!(!is_pending(&state, cx));
             assert!(scroll_top(&state, cx).offset_in_item > px(1000.));
@@ -4165,7 +4356,8 @@ mod tests {
                 .map(|ix| format!("line {ix}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let (state, cx) = window(&format!("```\n{code}\n```"), Container::Scrollable, cx);
+            let (state, mut cx) = window(&format!("```\n{code}\n```"), Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "\nline 190", cx);
             assert!(!is_pending(&state, cx));
             let top = scroll_top(&state, cx);
@@ -4181,7 +4373,8 @@ mod tests {
                 .map(|ix| format!("line {ix} `code`"))
                 .collect::<Vec<_>>()
                 .join("\\\n");
-            let (state, cx) = window(&lines, Container::Scrollable, cx);
+            let (state, mut cx) = window(&lines, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "\nline 190", cx);
             assert!(!is_pending(&state, cx));
             let top = scroll_top(&state, cx);
@@ -4190,7 +4383,8 @@ mod tests {
 
         #[gpui::test]
         fn a_reveal_is_dropped_when_its_text_before_it_changes(cx: &mut TestAppContext) {
-            let (state, cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let (state, mut cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let cx = &mut cx;
             let target = "first words then the target";
             let markdown = format!("{target}\n\n{}", paragraphs(200));
             state.update(cx, |state, cx| state.set_text(&markdown, cx));
@@ -4211,7 +4405,8 @@ mod tests {
         #[gpui::test]
         fn a_clamped_view_does_not_reveal(cx: &mut TestAppContext) {
             let outer = ListState::new(2, ListAlignment::Top, px(1000.));
-            let (state, cx) = window(&words(400), Container::Clamped(outer.clone()), cx);
+            let (state, mut cx) = window(&words(400), Container::Clamped(outer.clone()), cx);
+            let cx = &mut cx;
             reveal(&state, "w390", cx);
             assert!(!is_pending(&state, cx));
             assert_eq!(outer.logical_scroll_top().item_ix, 0);
@@ -4220,7 +4415,8 @@ mod tests {
         #[gpui::test]
         fn text_outside_every_block_reveals_its_block(cx: &mut TestAppContext) {
             let markdown = format!("{}\n\n<div>html text</div>", paragraphs(100));
-            let (state, cx) = window(&markdown, Container::Scrollable, cx);
+            let (state, mut cx) = window(&markdown, Container::Scrollable, cx);
+            let cx = &mut cx;
             reveal(&state, "html text", cx);
             assert!(!is_pending(&state, cx));
             assert!(
@@ -4232,7 +4428,8 @@ mod tests {
 
         #[gpui::test]
         fn a_reveal_follows_its_text_past_an_edit_before_it(cx: &mut TestAppContext) {
-            let (state, cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let (state, mut cx) = window(&paragraphs(200), Container::Scrollable, cx);
+            let cx = &mut cx;
             // An inserted paragraph moves the target down one block.
             request(&state, "paragraph 150", cx, |state, cx| {
                 state.set_text(&format!("inserted\n\n{}", paragraphs(200)), cx);

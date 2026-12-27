@@ -23,6 +23,7 @@ use crate::{
     scroll::ScrollableMask,
     shimmer::{ShimmerStyle, ShimmerText},
     spinner::Spinner,
+    styled::is_focus_visible,
     tooltip::Tooltip,
     v_flex,
 };
@@ -296,9 +297,15 @@ impl Attachment {
     ///
     /// While [`AttachmentStatus::Uploading`], the media shows a progress ring
     /// instead of the spinner, a horizontal card draws a thin bar along its
-    /// bottom edge, and a typed description gains the percentage.
+    /// bottom edge, and a typed description gains the percentage. Values
+    /// outside the range are clamped, and `NaN` is treated as `0.0`, as
+    /// [`Progress::value`](crate::progress::Progress::value) does.
     pub fn progress(mut self, percent: f32) -> Self {
-        self.progress = Some(percent.clamp(0., 100.));
+        self.progress = Some(if percent.is_nan() {
+            0.
+        } else {
+            percent.clamp(0., 100.)
+        });
         self
     }
 
@@ -397,7 +404,7 @@ impl Attachment {
 }
 
 impl RenderOnce for Attachment {
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.theme().semantic_tokens();
         let size = self.size;
         let axis = self.axis;
@@ -413,6 +420,17 @@ impl RenderOnce for Attachment {
         let metrics = card_metrics(size);
         let radius = card_radius(size, cx);
         let flush = axis == Axis::Vertical && !has_content;
+        // A clickable card is a tab stop, so Enter and Space open it too.
+        let click_focus = self.id.clone().filter(|_| clickable).map(|id| {
+            window
+                .use_keyed_state((id, "click-focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+                .tab_stop(true)
+        });
+        let focus_visible = click_focus
+            .as_ref()
+            .is_some_and(|handle| is_focus_visible(handle, window));
 
         self.layout_slots();
 
@@ -481,11 +499,14 @@ impl RenderOnce for Attachment {
                         .id(id)
                         .absolute()
                         .inset_0()
+                        .when_some(click_focus, |this, handle| this.track_focus(&handle))
                         .on_click(move |event, window, cx| on_click(event, window, cx)),
                 )
             })
             .when_some(self.actions, |this, actions| this.child(actions))
-            .refine_style(&self.style);
+            .refine_style(&self.style)
+            // After the caller's style, which may set its own border color.
+            .when(focus_visible, |this| this.border_color(tokens.colors.ring));
         let card = match tooltip {
             Some((id, text)) => card
                 .id((id, "card"))
@@ -1396,6 +1417,7 @@ impl RenderOnce for AttachmentGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestForegroundExecutorExt;
 
     #[test]
     fn test_attachment_builder() {
@@ -1452,6 +1474,56 @@ mod tests {
         assert!(clickable.on_click.is_some());
     }
 
+    #[gpui::test]
+    fn a_clickable_card_opens_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, Render, VisualTestContext};
+        use std::cell::Cell;
+
+        struct Cards {
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for Cards {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().child(Attachment::new().id("plain")).child(
+                    Attachment::new()
+                        .id("report")
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let view = cx.new(|_| Cards {
+            clicks: clicks.clone(),
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| window.focus_next(cx));
+        for (key, count) in [("enter", 1), ("space", 2)] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            assert_eq!(clicks.get(), count, "{key}");
+        }
+    }
+
     #[test]
     fn test_attachment_corner_controls_builder() {
         assert!(Attachment::new().on_remove.is_none());
@@ -1500,6 +1572,9 @@ mod tests {
         assert!(Attachment::new().tooltip.is_none());
         assert_eq!(Attachment::new().progress(130.).progress, Some(100.));
         assert_eq!(Attachment::new().progress(-5.).progress, Some(0.));
+        // A NaN, say from a zero-byte file's sent / total, reads as no progress
+        // rather than a full bar under a 0% label.
+        assert_eq!(Attachment::new().progress(f32::NAN).progress, Some(0.));
         assert_eq!(
             Attachment::new().tooltip("Network error").tooltip,
             Some("Network error".into())
@@ -1748,7 +1823,7 @@ mod tests {
             cx.update(crate::init);
             let card_clicks = Rc::new(Cell::new(0));
             let action_clicks = Rc::new(Cell::new(0));
-            let (_, cx) = cx.add_window_view({
+            let (_, mut cx) = cx.add_window_view({
                 let card_clicks = card_clicks.clone();
                 let action_clicks = action_clicks.clone();
                 move |_, _| AttachmentClickHarness {
@@ -1756,6 +1831,7 @@ mod tests {
                     action_clicks,
                 }
             });
+            let cx = &mut cx;
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
             // A click on an action must not also fire the whole-card handler.
@@ -1798,13 +1874,10 @@ mod tests {
             }
         }
 
-        fn harness(
-            cx: &mut TestAppContext,
-            retry: bool,
-        ) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+        fn harness(cx: &mut TestAppContext, retry: bool) -> (VisualTestContext, Rc<Cell<usize>>) {
             cx.update(crate::init);
             let retries = Rc::new(Cell::new(0));
-            let (_, cx) = cx.add_window_view({
+            let (_, mut cx) = cx.add_window_view({
                 let retries = retries.clone();
                 move |_, _| FailedMediaHarness { retry, retries }
             });
@@ -1814,7 +1887,8 @@ mod tests {
 
         #[gpui::test]
         fn failed_media_without_source_retries_by_pointer_and_keyboard(cx: &mut TestAppContext) {
-            let (cx, retries) = harness(cx, true);
+            let (mut cx, retries) = harness(cx, true);
+            let cx = &mut cx;
             cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
             assert_eq!(retries.get(), 1);
 
@@ -1832,7 +1906,8 @@ mod tests {
 
         #[gpui::test]
         fn failed_media_without_retry_has_no_action(cx: &mut TestAppContext) {
-            let (cx, retries) = harness(cx, false);
+            let (mut cx, retries) = harness(cx, false);
+            let cx = &mut cx;
             cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
             assert_eq!(retries.get(), 0);
             cx.update(|window, cx| window.focus_next(cx));

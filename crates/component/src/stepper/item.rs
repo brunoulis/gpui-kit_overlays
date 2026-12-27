@@ -7,7 +7,7 @@ use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _
 
 use crate::{
     ActiveTheme as _, AxisExt, Icon, Sizable, Size, StyledExt as _,
-    stepper::trigger::StepperTrigger,
+    stepper::trigger::StepperTrigger, styled::DISABLED_OPACITY,
 };
 
 /// A step item within a [`Stepper`].
@@ -171,7 +171,8 @@ impl RenderOnce for StepperItem {
                         .layout(self.layout)
                         .text_center(self.text_center)
                         .icon_size(icon_size)
-                        .checked(is_passed),
+                        .checked(is_passed)
+                        .disabled(self.disabled),
                 )
             })
             .a11y_disabled(self.disabled)
@@ -185,6 +186,7 @@ impl RenderOnce for StepperItem {
 struct StepperSeparator {
     size: Size,
     checked: bool,
+    disabled: bool,
     icon_size: Pixels,
     layout: Axis,
     style: StyleRefinement,
@@ -196,6 +198,7 @@ impl StepperSeparator {
         Self {
             size: Size::default(),
             checked: false,
+            disabled: false,
             icon_size: px(24.),
             layout: Axis::Horizontal,
             style: StyleRefinement::default(),
@@ -225,6 +228,11 @@ impl StepperSeparator {
 
     fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -275,6 +283,7 @@ impl RenderOnce for StepperSeparator {
             .refine_style(&self.style)
             .bg(cx.theme().border)
             .when(self.checked, |this| this.bg(cx.theme().tokens.primary))
+            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
     }
 }
 
@@ -317,10 +326,11 @@ mod tests {
     fn a_disabled_stepper_item_marks_its_node_disabled(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let nodes = std::rc::Rc::default();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let nodes = std::rc::Rc::clone(&nodes);
             move |_, _| Probe { nodes }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let nodes = nodes.borrow();
@@ -334,10 +344,11 @@ mod tests {
     fn a_stepper_item_reports_its_position_and_set_size(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let nodes = std::rc::Rc::default();
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let nodes = std::rc::Rc::clone(&nodes);
             move |_, _| Probe { nodes }
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let nodes = nodes.borrow();

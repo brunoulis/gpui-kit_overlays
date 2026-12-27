@@ -684,9 +684,7 @@ mod tests {
         }
     }
 
-    fn shell(
-        cx: &mut TestAppContext,
-    ) -> (Rc<ShellRuntime>, Entity<ShellRoot>, &mut VisualTestContext) {
+    fn shell(cx: &mut TestAppContext) -> (Rc<ShellRuntime>, Entity<ShellRoot>, VisualTestContext) {
         cx.update(crate::init);
 
         let runtime = cx.update(ShellRuntime::new).expect("runtime");
@@ -731,7 +729,8 @@ mod tests {
 
     #[gpui::test]
     fn a_script_opens_a_dialog_on_the_root(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let depth: u32 = eval(
             &runtime,
@@ -832,10 +831,11 @@ mod tests {
         std::mem::forget(default);
         std::mem::forget(isolated.clone());
 
-        let (root, cx) = cx.add_window_view(|window, cx| {
+        let (root, mut cx) = cx.add_window_view(|window, cx| {
             let content = cx.new(|_| Empty).into();
             ShellRoot::new(content, window, cx)
         });
+        let cx = &mut cx;
         eval::<u32>(
             &isolated,
             cx,
@@ -858,7 +858,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_a_dialog_reports_when_none_was_open(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let closed: bool =
             eval(&runtime, cx, ScopePhase::Event, "window.close_dialog()").expect("close_dialog");
@@ -874,7 +875,8 @@ mod tests {
     /// function carries whatever it was written next to.
     #[gpui::test]
     fn the_content_function_closes_over_what_the_dialog_shows(cx: &mut TestAppContext) {
-        let (runtime, _root, cx) = shell(cx);
+        let (runtime, _root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let name: String = eval(
             &runtime,
@@ -895,7 +897,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unknown_sheet_placement_names_the_valid_ones(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<()>(
             &runtime,
@@ -913,7 +916,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unknown_toast_level_names_the_valid_ones(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<()>(
             &runtime,
@@ -934,7 +938,8 @@ mod tests {
 
     #[gpui::test]
     fn a_toast_reaches_the_stack_and_can_be_dismissed_by_id(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         eval::<()>(
             &runtime,
@@ -958,7 +963,8 @@ mod tests {
 
     #[gpui::test]
     fn a_script_puts_the_performance_hud_on_the_root_and_takes_it_down(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
         assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
 
         eval::<()>(
@@ -987,7 +993,8 @@ mod tests {
 
     #[gpui::test]
     fn a_hud_frame_budget_beyond_a_duration_is_refused(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<()>(
             &runtime,
@@ -1002,7 +1009,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unknown_hud_anchor_names_the_valid_ones(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<()>(
             &runtime,
@@ -1024,7 +1032,8 @@ mod tests {
     /// it came from, because that is the only clue the author has.
     #[gpui::test]
     fn overlays_are_refused_during_a_render(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
+        let (runtime, root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<u32>(
             &runtime,
@@ -1043,7 +1052,8 @@ mod tests {
     /// A mistyped option is a silent no-op unless the host says otherwise.
     #[gpui::test]
     fn a_misspelled_option_is_refused(cx: &mut TestAppContext) {
-        let (runtime, _root, cx) = shell(cx);
+        let (runtime, _root, mut cx) = shell(cx);
+        let cx = &mut cx;
 
         let error = eval::<u32>(
             &runtime,

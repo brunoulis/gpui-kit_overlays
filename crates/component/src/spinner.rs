@@ -81,6 +81,7 @@ impl RenderOnce for Spinner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{Render, TestAppContext, px, size};
 
     struct SpinnerHost;
@@ -126,7 +127,8 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| OvershootHost);
+        let (_, mut cx) = cx.add_window_view(|_, _| OvershootHost);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });

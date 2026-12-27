@@ -662,6 +662,7 @@ impl RenderOnce for Toast {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{Element as _, accesskit, point};
 
     #[test]
@@ -793,7 +794,7 @@ mod tests {
 
     #[gpui::test]
     fn toast_exposes_alert_semantics(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_empty_window();
+        let window = &mut cx.add_empty_window();
         window.update(|window, cx| {
             let mut node = accesskit::Node::new(Role::Alert);
             Toast::new("toast")
@@ -817,9 +818,10 @@ mod tests {
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, _| Harness {
+        let (view, mut cx) = cx.add_window_view(|_, _| Harness {
             state: ToastStackState::default(),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.read_with(cx, |view, _| {
             assert_eq!(
@@ -848,10 +850,11 @@ mod tests {
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, cx| Harness {
+        let (view, mut cx) = cx.add_window_view(|_, cx| Harness {
             state: ToastStackState::default(),
             focus: cx.focus_handle().tab_stop(true),
         });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::default());
@@ -901,10 +904,11 @@ mod tests {
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, _| Harness {
+        let (view, mut cx) = cx.add_window_view(|_, _| Harness {
             state: ToastStackState::default(),
             show_second: false,
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
@@ -915,7 +919,7 @@ mod tests {
             view.show_second = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let first_reflow_y = cx.debug_bounds("first-toast").unwrap().origin.y;
         assert_eq!(first_reflow_y, initial_y);
 
@@ -966,10 +970,11 @@ mod tests {
             }
         }
 
-        let (view, cx) = cx.add_window_view(|_, _| Harness {
+        let (view, mut cx) = cx.add_window_view(|_, _| Harness {
             state: ToastStackState::default(),
             show_second: false,
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
@@ -987,7 +992,7 @@ mod tests {
             view.show_second = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             cx.debug_bounds("bottom-first-toast").unwrap().origin.y,
             initial_y

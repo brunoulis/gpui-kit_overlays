@@ -24,7 +24,8 @@ fn html_paragraphs_paint_their_own_text(cx: &mut TestAppContext) {
 <p>5 <code>y</code> at the start</p>
 <p>6 two <code>a</code> and <code>b</code> end</p>"##
         .to_string();
-    let (_, vcx) = cx.add_window_view(move |_, _| HtmlDoc(html));
+    let (_, mut vcx) = cx.add_window_view(move |_, _| HtmlDoc(html));
+    let vcx = &mut vcx;
     vcx.run_until_parked();
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);

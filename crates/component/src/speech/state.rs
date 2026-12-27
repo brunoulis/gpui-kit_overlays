@@ -395,6 +395,7 @@ pub(super) fn defer_session_update(
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use gpui::{App, AppContext as _, Entity, Subscription, TestAppContext};

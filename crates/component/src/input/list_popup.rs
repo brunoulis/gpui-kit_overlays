@@ -453,6 +453,7 @@ fn popup(
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, ops::Deref as _, time::Duration};
 
     use gpui::{

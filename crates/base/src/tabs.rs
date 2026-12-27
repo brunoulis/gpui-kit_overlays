@@ -594,9 +594,9 @@ mod tests {
     fn harness(
         cx: &mut gpui::TestAppContext,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
+    ) -> (VisualTestContext, Rc<Cell<usize>>) {
         let clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, _| TabHarness { disabled, clicks }
         });
@@ -606,11 +606,13 @@ mod tests {
 
     #[gpui::test]
     fn pointer_activation_and_disabled_gating_match_tabs(cx: &mut gpui::TestAppContext) {
-        let (cx, clicks) = harness(cx, false);
+        let (mut cx, clicks) = harness(cx, false);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
 
-        let (cx, clicks) = harness(cx, true);
+        let (mut cx, clicks) = harness(cx, true);
+        let cx = &mut cx;
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(clicks.get(), 0);
     }
@@ -648,10 +650,11 @@ mod tests {
         }
 
         let captured = Arc::new(Mutex::new((None, None)));
-        let (_, context) = cx.add_window_view({
+        let (_, mut context) = cx.add_window_view({
             let captured = captured.clone();
             move |_, _| AlignmentProbe(captured)
         });
+        let context = &mut context;
         context.update(|window, cx| window.draw(cx).clear(cx));
 
         let (root, child) = *captured.lock().unwrap();
@@ -698,6 +701,7 @@ mod tests {
                                 .selected(true)
                                 .set_position(1, 3)
                                 .accessibility_label("Account")
+                                .accessibility_id("settings.account")
                                 .on_click(|_, _, _| {}),
                         );
                         let disabled =
@@ -711,12 +715,14 @@ mod tests {
 
         let captured: Captured = Arc::new(Mutex::new(None));
         let result = captured.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let (_, mut cx) = cx.add_window_view(move |_, _| Probe(captured));
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let (selected, disabled) = result.lock().unwrap().take().unwrap();
 
         assert_eq!(selected.role(), Role::Tab);
         assert_eq!(selected.label(), Some("Account"));
+        assert_eq!(selected.author_id(), Some("settings.account"));
         assert_eq!(selected.position_in_set(), Some(0));
         assert_eq!(selected.is_selected(), Some(true));
         assert!(selected.supports_action(accesskit::Action::Click));
@@ -755,7 +761,8 @@ mod tests {
             }
         }
 
-        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        let (_, mut cx) = cx.add_window_view(|_, _| Probe);
+        let cx = &mut cx;
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let json = cx
@@ -818,13 +825,13 @@ mod tests {
             }
         }
 
-        struct Fixture<'a> {
-            cx: &'a mut VisualTestContext,
+        struct Fixture {
+            cx: VisualTestContext,
             activated: Rc<RefCell<Vec<usize>>>,
             after: FocusHandle,
         }
 
-        impl Fixture<'_> {
+        impl Fixture {
             /// A full key press: GPUI activates a focused element on release.
             fn press(&mut self, key: &'static str) {
                 self.cx.simulate_keystrokes(key);
@@ -841,7 +848,7 @@ mod tests {
             }
         }
 
-        fn fixture(cx: &mut TestAppContext, axis: Axis, selected: usize) -> Fixture<'_> {
+        fn fixture(cx: &mut TestAppContext, axis: Axis, selected: usize) -> Fixture {
             fixture_with_tab_stop(cx, axis, selected, true)
         }
 
@@ -850,9 +857,9 @@ mod tests {
             axis: Axis,
             selected: usize,
             tab_stop: bool,
-        ) -> Fixture<'_> {
+        ) -> Fixture {
             let activated: Rc<RefCell<Vec<usize>>> = Rc::default();
-            let (view, cx) = cx.add_window_view({
+            let (view, mut visual) = cx.add_window_view({
                 let activated = activated.clone();
                 move |window, cx| {
                     let before = cx.focus_handle().tab_stop(true);
@@ -867,6 +874,7 @@ mod tests {
                     }
                 }
             });
+            let cx = &mut visual;
             let after = view.read_with(cx, |this, _| this.after.clone());
             // The first frame chooses the roving tab stop and schedules a next-frame refresh.
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -878,7 +886,7 @@ mod tests {
             // the window root; moving to the next tab stop is what it does.
             cx.update(|window, cx| window.focus_next(cx));
             Fixture {
-                cx,
+                cx: visual,
                 activated,
                 after,
             }
@@ -981,7 +989,7 @@ mod tests {
         #[gpui::test]
         fn first_frame_schedules_a_refresh_to_install_the_tab_stop(cx: &mut TestAppContext) {
             let activated: Rc<RefCell<Vec<usize>>> = Rc::default();
-            let (view, cx) = cx.add_window_view({
+            let (view, mut cx) = cx.add_window_view({
                 let activated = activated.clone();
                 move |window, cx| {
                     let before = cx.focus_handle().tab_stop(true);
@@ -996,6 +1004,7 @@ mod tests {
                     }
                 }
             });
+            let cx = &mut cx;
             let after = view.read_with(cx, |this, _| this.after.clone());
 
             cx.run_until_parked();
@@ -1004,7 +1013,7 @@ mod tests {
                 scheduled > 0,
                 "prepaint must schedule a follow-up frame when the tab stop changes"
             );
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(
                 cx.update(|window, cx| window.simulate_next_frame(cx)),
                 0,

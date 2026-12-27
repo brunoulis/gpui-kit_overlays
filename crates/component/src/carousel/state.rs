@@ -1283,6 +1283,7 @@ impl Focusable for CarouselState {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext as _, TestAppContext, point, px};

@@ -139,7 +139,7 @@ pub struct Root {
     /// dispatches a keystroke from the focused element, or from the window's
     /// root element when nothing is focused, which is above the root's key
     /// context, so the bindings below match nothing there.
-    _unfocused_tab: Subscription,
+    _unfocused_keys: Subscription,
     _keyboard_focus: Subscription,
 }
 
@@ -202,11 +202,16 @@ impl Root {
             .map(|e| e.0.clone())
             .unwrap_or_default();
         let window_handle = window.window_handle();
-        let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
+        let unfocused_keys = cx.observe_keystrokes(move |_, event, window, cx| {
             // Only a key no binding took, in this window, with nothing focused.
+            // Focus left on an element that is no longer rendered counts as
+            // nothing: an app that keeps the handle keeps it focused.
+            let focused = window.focused(cx);
             if event.action.is_some()
                 || window.window_handle() != window_handle
-                || window.focused(cx).is_some()
+                || focused
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_rendered(window))
             {
                 return;
             }
@@ -219,11 +224,24 @@ impl Root {
                             == Some(false)
                     })
             };
-            if bound_to(&Tab, cx) {
-                advance_focus(window, cx, Window::focus_next);
-            } else if bound_to(&TabPrev, cx) {
-                advance_focus(window, cx, Window::focus_prev);
+            // A list row focused by selecting its text may since have scrolled
+            // out of view; Copy still means the selection.
+            if bound_to(&Copy, cx) {
+                copy_selection(window, cx);
+                return;
             }
+            let advance: fn(&mut Window, &mut App) = if bound_to(&Tab, cx) {
+                Window::focus_next
+            } else if bound_to(&TabPrev, cx) {
+                Window::focus_prev
+            } else {
+                return;
+            };
+            // The tab order has no stop after an element it no longer holds.
+            if focused.is_some() {
+                window.blur(cx);
+            }
+            advance_focus(window, cx, advance);
         });
         Self {
             view: view.into(),
@@ -232,7 +250,7 @@ impl Root {
                 .into_iter()
                 .map(|(_, build)| build(window, cx))
                 .collect(),
-            _unfocused_tab: unfocused_tab,
+            _unfocused_keys: unfocused_keys,
             _keyboard_focus: crate::reveal_tab_focus::observe_navigation(window, cx),
         }
     }
@@ -276,15 +294,21 @@ impl Root {
     }
 
     fn on_action_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        let text = crate::TextSelection::selected_text(window, cx)
-            .trim()
-            .to_string();
-        if text.is_empty() {
+        if !copy_selection(window, cx) {
             cx.propagate();
-            return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
+}
+
+/// Copies the window's text selection, if there is one.
+fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
+    let text = crate::TextSelection::selected_text(window, cx);
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+    true
 }
 impl Styled for Root {
     fn style(&mut self) -> &mut StyleRefinement {
@@ -339,6 +363,7 @@ impl Render for Root {
 mod tests {
     use super::*;
     use crate::FocusTrapElement as _;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{FocusHandle, Subscription, TestAppContext, VisualTestContext, px};
     use std::cell::Cell;
 
@@ -382,7 +407,7 @@ mod tests {
         cx: &mut TestAppContext,
         control_count: usize,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         FocusHandle,
         Vec<FocusHandle>,
         Vec<FocusHandle>,
@@ -403,7 +428,7 @@ mod tests {
             )
         });
         let background_focuses = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let container = container.clone();
             let controls = controls.clone();
             let background = background.clone();
@@ -449,7 +474,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_trap_wraps_forward_past_more_than_100_background_stops(cx: &mut TestAppContext) {
-        let (cx, container, controls, _, background_focuses) = trap_harness(cx, 2);
+        let (mut cx, container, controls, _, background_focuses) = trap_harness(cx, 2);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             controls[1].focus(window, cx);
             window.draw(cx).clear(cx);
@@ -464,7 +490,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_trap_wraps_backward_past_more_than_100_background_stops(cx: &mut TestAppContext) {
-        let (cx, container, controls, _, background_focuses) = trap_harness(cx, 2);
+        let (mut cx, container, controls, _, background_focuses) = trap_harness(cx, 2);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             controls[0].focus(window, cx);
             window.draw(cx).clear(cx);
@@ -479,7 +506,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_trap_without_tab_stops_keeps_its_container_focused(cx: &mut TestAppContext) {
-        let (cx, container, _, _, background_focuses) = trap_harness(cx, 0);
+        let (mut cx, container, _, _, background_focuses) = trap_harness(cx, 0);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             container.focus(window, cx);
             window.draw(cx).clear(cx);
@@ -508,7 +536,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_trap_search_ends_at_a_short_cycle_on_its_container(cx: &mut TestAppContext) {
-        let (cx, container, controls, background, _) = trap_harness(cx, 2);
+        let (mut cx, container, controls, background, _) = trap_harness(cx, 2);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             controls[0].focus(window, cx);
             window.draw(cx).clear(cx);
@@ -525,7 +554,8 @@ mod tests {
 
     #[gpui::test]
     fn inactive_focus_trap_does_not_capture_background_navigation(cx: &mut TestAppContext) {
-        let (cx, _, _, background, background_focuses) = trap_harness(cx, 2);
+        let (mut cx, _, _, background, background_focuses) = trap_harness(cx, 2);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             background[0].focus(window, cx);
             window.draw(cx).clear(cx);
@@ -634,7 +664,7 @@ mod tests {
                         .collect::<Vec<_>>(),
                 )
             });
-            let (root, cx) = cx.add_window_view({
+            let (root, mut cx) = cx.add_window_view({
                 let containers = containers.clone();
                 let controls = controls.clone();
                 move |window, cx| {
@@ -646,6 +676,7 @@ mod tests {
                     Root::new(view, window, cx)
                 }
             });
+            let cx = &mut cx;
             let view = root.read_with(cx, |root, _| {
                 root.view.clone().downcast::<NestedTraps>().unwrap()
             });
@@ -697,13 +728,14 @@ mod tests {
     fn size_full_view_fills_window_height(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let bar = Rc::new(Cell::new(None));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let bar = bar.clone();
             move |window, cx| {
                 let view = cx.new(|_| BottomBarDemo { bar });
                 Root::new(view, window, cx)
             }
         });
+        let cx = &mut cx;
         let viewport = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.viewport_size()

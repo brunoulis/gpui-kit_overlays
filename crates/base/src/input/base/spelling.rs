@@ -221,11 +221,12 @@ mod tests {
         cx.update(crate::init);
         let known = Rc::new(RefCell::new(vec!["hello".to_owned(), "world".to_owned()]));
         let checker = Words(known.clone());
-        let (state, cx) = cx.add_window_view(|window, cx| {
+        let (state, mut cx) = cx.add_window_view(|window, cx| {
             TextareaState::new(window, cx)
                 .spell_checker(checker)
                 .default_value("hello wurld zorp")
         });
+        let cx = &mut cx;
         let misspelled = |cx: &mut gpui::VisualTestContext| {
             state.read_with(cx, |state, cx| state.misspelled_words(cx).to_vec())
         };

@@ -3,12 +3,11 @@ use super::{
     activation,
     command::{VideoFormat, is_blank, parse_line},
     launch::{Build, FOREGROUND_VARIABLE, Launch, MODE_VARIABLE, Transport, is_set, launch},
-    record::{FfmpegEncoder, Recording, RecordingSummary},
+    record::{FfmpegEncoder, Recording, RecordingSummary, to_rgba},
     reply::{Reply, error_line, is_error_line},
     session::{After, Session, pump_window},
 };
 use crate::{AnyWindowHandle, App, AsyncApp, Task};
-use image::RgbaImage;
 use smol::channel::{Receiver, Sender};
 use std::{
     cell::{Cell, RefCell},
@@ -39,7 +38,7 @@ enum Request {
 }
 
 enum Frame {
-    Image(RgbaImage, Duration),
+    Image(gpui::BgraImage, Duration),
     Finish(Duration),
 }
 
@@ -426,7 +425,7 @@ impl Runtime {
             let mut end = Duration::ZERO;
             for frame in captured {
                 match frame {
-                    Frame::Image(image, at) => recording.push(&image, at)?,
+                    Frame::Image(image, at) => recording.push(&to_rgba(image), at)?,
                     Frame::Finish(at) => {
                         end = at;
                         break;

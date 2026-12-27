@@ -50,7 +50,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         // side, which is all the other end's drag needs to know about it.
         let caret_box = |offset: usize, stand_in_y: Pixels| {
             let (_, _, position) = self.line_and_position_for_offset(offset);
-            match position.filter(|_| laid_out.contains(&offset) || laid_out.end == offset) {
+            let index = self.display_index(offset);
+            match position.filter(|_| laid_out.contains(&index) || laid_out.end == index) {
                 Some(position) => caret_line_box(origin + position, line_height),
                 None => caret_line_box(point(viewport.left(), stand_in_y), line_height),
             }
@@ -352,10 +353,10 @@ mod tests {
     fn open_input<'a>(
         cx: &'a mut TestAppContext,
         value: &str,
-    ) -> (Entity<InputState>, &'a mut VisualTestContext) {
+    ) -> (Entity<InputState>, VisualTestContext) {
         cx.update(crate::init);
         let value = value.to_string();
-        let (root, cx) = cx.add_window_view(move |window, cx| {
+        let (root, mut cx) = cx.add_window_view(move |window, cx| {
             let input = cx.new(|cx| {
                 let mut state = InputState::new(window, cx);
                 state.set_value(value, window, cx);
@@ -363,7 +364,7 @@ mod tests {
             });
             TouchRoot(input)
         });
-        let input = root.read_with(cx, |root, _| root.0.clone());
+        let input = root.read_with(&cx, |root, _| root.0.clone());
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -399,7 +400,8 @@ mod tests {
 
     #[gpui::test]
     fn long_press_selects_word_then_release_opens_menu(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let start = caret_at(&input, cx, 8);
         long_press(cx, TouchPhase::Started, start, start);
         input.read_with(cx, |state, _| {
@@ -428,7 +430,8 @@ mod tests {
 
     #[gpui::test]
     fn long_press_sweep_grows_by_whole_words(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let start = caret_at(&input, cx, 8);
         long_press(cx, TouchPhase::Started, start, start);
 
@@ -447,7 +450,8 @@ mod tests {
 
     #[gpui::test]
     fn double_tap_selects_word_with_handles_and_menu(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let at = caret_at(&input, cx, 8);
         let position = point(px(at.0), px(at.1));
         // A tap arrives as mouse events; the touch that began it is what
@@ -482,7 +486,8 @@ mod tests {
 
     #[gpui::test]
     fn long_press_on_empty_input_places_caret_with_menu(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "");
+        let (input, mut cx) = open_input(cx, "");
+        let cx = &mut cx;
         let caret = caret_at(&input, cx, 0);
         long_press(cx, TouchPhase::Started, caret, caret);
         long_press(cx, TouchPhase::Ended, caret, caret);
@@ -496,7 +501,8 @@ mod tests {
 
     #[gpui::test]
     fn dragging_a_handle_moves_that_end_only(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let start = caret_at(&input, cx, 8);
         long_press(cx, TouchPhase::Started, start, start);
         long_press(cx, TouchPhase::Ended, start, start);
@@ -549,7 +555,8 @@ mod tests {
 
     #[gpui::test]
     fn dragging_one_handle_past_the_other_swaps_them(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let start = caret_at(&input, cx, 8);
         long_press(cx, TouchPhase::Started, start, start);
         long_press(cx, TouchPhase::Ended, start, start);
@@ -599,8 +606,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn masked_touch_selection_puts_a_handle_at_each_end(cx: &mut TestAppContext) {
+        for text in ["password", "éé🦀🦀🦀🦀"] {
+            let (input, mut cx) = open_input(cx, text);
+            let cx = &mut cx;
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| state.set_masked(true, window, cx));
+                window.draw(cx).clear(cx);
+            });
+            let start = caret_at(&input, cx, 0);
+            long_press(cx, TouchPhase::Started, start, start);
+            long_press(cx, TouchPhase::Ended, start, start);
+            input.read_with(cx, |state, _| {
+                assert_eq!(state.selected_range(), 0..text.len());
+                let snapshot = state.touch_selection().unwrap();
+                let left = state.last_bounds.unwrap().left();
+                let width = state.last_layout.as_ref().unwrap().lines[0].wrapped_lines[0].width;
+                assert!(snapshot.is_edge_visible(SelectionEdge::Start), "{text}");
+                assert!(snapshot.is_edge_visible(SelectionEdge::End), "{text}");
+                assert_eq!(snapshot.start().left(), left, "{text}");
+                assert_eq!(snapshot.end().left(), left + width, "{text}");
+            });
+        }
+    }
+
+    #[gpui::test]
     fn touch_selection_goes_away_when_something_else_moves_the_selection(cx: &mut TestAppContext) {
-        let (input, cx) = open_input(cx, "quick select value");
+        let (input, mut cx) = open_input(cx, "quick select value");
+        let cx = &mut cx;
         let start = caret_at(&input, cx, 2);
         long_press(cx, TouchPhase::Started, start, start);
         long_press(cx, TouchPhase::Ended, start, start);
@@ -647,7 +680,7 @@ mod tests {
     #[gpui::test]
     fn scrolling_closes_the_menu_and_keeps_the_handles(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (root, cx) = cx.add_window_view(|window, cx| {
+        let (root, mut cx) = cx.add_window_view(|window, cx| {
             let textarea = cx.new(|cx| {
                 let mut state = TextareaState::new(window, cx);
                 let text = (0..40).map(|ix| format!("line {ix}")).collect::<Vec<_>>();
@@ -656,6 +689,7 @@ mod tests {
             });
             TextareaRoot(textarea)
         });
+        let cx = &mut cx;
         let textarea = root.read_with(cx, |root, _| root.0.clone());
         cx.run_until_parked();
         cx.update(|window, cx| {

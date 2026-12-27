@@ -179,7 +179,8 @@ mod tests {
 
     #[gpui::test]
     fn image_slot_takes_precedence_over_fallback(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Harness { image: true });
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness { image: true });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("avatar-image").is_some());
         assert!(cx.debug_bounds("avatar-fallback").is_none());
@@ -187,7 +188,8 @@ mod tests {
 
     #[gpui::test]
     fn fallback_renders_without_an_image(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Harness { image: false });
+        let (_, mut cx) = cx.add_window_view(|_, _| Harness { image: false });
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("avatar-image").is_none());
         assert!(cx.debug_bounds("avatar-fallback").is_some());

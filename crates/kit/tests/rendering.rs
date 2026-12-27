@@ -10,8 +10,8 @@ fn main() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod rendering {
     use gpui_kit::{
-        App, AppContext, AssetSource, Bounds, Context, Entity, Focusable as _, HeadlessAppContext,
-        MouseButton, Pixels, Render, Result, Rgba, SharedString, StrikethroughStyle, TextAlign,
+        App, AppContext, AssetSource, Bounds, Context, Entity, Focusable as _, MouseButton, Pixels,
+        Render, Result, Rgba, SharedString, StrikethroughStyle, TestAppContext, TextAlign,
         TextStyle, UnderlineStyle, Window,
         assets::Assets,
         base::input::EditorLineNumberRenderer,
@@ -50,6 +50,13 @@ mod rendering {
         }
     }
 
+    fn screenshot(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> image::RgbaImage {
+        let image = cx.capture_screenshot(handle).unwrap();
+        let size = image.size();
+        image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())
+            .unwrap()
+    }
+
     struct MissingCheck;
     impl AssetSource for MissingCheck {
         fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -66,12 +73,12 @@ mod rendering {
         }
     }
 
-    fn context(assets: Arc<dyn AssetSource>) -> HeadlessAppContext {
-        let mut cx = HeadlessAppContext::with_platform(
-            gpui_kit::platform::current_platform(true).text_system(),
-            assets,
-            gpui_kit::platform::current_headless_renderer,
-        );
+    fn context(assets: Arc<dyn AssetSource>) -> TestAppContext {
+        let mut cx = TestAppContext::builder()
+            .with_text_system(gpui_kit::platform::current_platform(true).text_system())
+            .with_assets(assets)
+            .with_renderer_factory(gpui_kit::platform::current_headless_renderer)
+            .build();
         cx.update(gpui_kit::init);
         cx
     }
@@ -114,7 +121,7 @@ mod rendering {
         .unwrap();
         cx.capture_screenshot(handle)
             .expect("offscreen rendering must be available")
-            .into_raw()
+            .into_bytes()
     }
 
     fn pixels_detect_missing_check_even_when_checked_state_is_correct() {
@@ -623,7 +630,7 @@ mod rendering {
         let (handle, _) = ready(opening).unwrap();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
-        let image = cx.capture_screenshot(handle).unwrap();
+        let image = screenshot(&mut cx, handle);
         let (w, h) = image.dimensions();
         let scale = w as f32 / window_width;
         let background = *image.get_pixel(w - 1, 0);
@@ -659,7 +666,7 @@ mod rendering {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
-        let image = cx.capture_screenshot(handle).unwrap();
+        let image = screenshot(&mut cx, handle);
         if let Ok(path) = std::env::var("RENDERING_SAVE_LONE_IMAGE") {
             image.save(path).unwrap();
         }
@@ -784,7 +791,7 @@ mod rendering {
 
     const BUTTONS_SIZE: (f32, f32) = (320., 64.);
 
-    fn buttons_window(cx: &mut HeadlessAppContext, mode: ThemeMode) -> gpui_kit::AnyWindowHandle {
+    fn buttons_window(cx: &mut TestAppContext, mode: ThemeMode) -> gpui_kit::AnyWindowHandle {
         cx.update(|cx| {
             Theme::change(mode, None, cx);
             Theme::update(cx, |theme| theme.focus_ring = false);
@@ -819,11 +826,11 @@ mod rendering {
         raw: Vec<u8>,
     }
     impl Capture {
-        fn take(cx: &mut HeadlessAppContext, handle: gpui_kit::AnyWindowHandle) -> Self {
+        fn take(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Self {
             let scale = cx
                 .update_window(handle, |_, window, _| window.scale_factor())
                 .unwrap();
-            let image = cx.capture_screenshot(handle).unwrap();
+            let image = screenshot(cx, handle);
             if let Ok(dir) = std::env::var("RENDERING_DUMP_DIR") {
                 static SHOT: std::sync::atomic::AtomicUsize =
                     std::sync::atomic::AtomicUsize::new(0);
@@ -992,7 +999,7 @@ mod rendering {
     }
 
     fn open_window<V: Render + 'static>(
-        cx: &mut HeadlessAppContext,
+        cx: &mut TestAppContext,
         window_size: (f32, f32),
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) -> gpui_kit::AnyWindowHandle {
@@ -1070,7 +1077,10 @@ mod rendering {
                         });
                         Menu { menu }
                     });
-                    cx.simulate_window_scale_factor_change(handle, scale);
+                    cx.platform()
+                        .window(handle)
+                        .expect("open window")
+                        .simulate_scale_factor_change(scale);
                     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                         .unwrap();
                     let capture = Capture::take(&mut cx, handle);
@@ -1120,7 +1130,7 @@ mod rendering {
                     .collect::<Vec<_>>()
             })
             .unwrap();
-        let step = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut Window, &mut App)| {
+        let step = |cx: &mut TestAppContext, act: &dyn Fn(&mut Window, &mut App)| {
             cx.update_window(handle, |_, window, cx| {
                 act(window, cx);
                 window.render_frame(cx);
@@ -1220,7 +1230,7 @@ mod rendering {
                     .collect::<Vec<_>>()
             })
             .unwrap();
-        let step = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut Window, &mut App)| {
+        let step = |cx: &mut TestAppContext, act: &dyn Fn(&mut Window, &mut App)| {
             cx.update_window(handle, |_, window, cx| {
                 act(window, cx);
                 window.render_frame(cx);
@@ -1292,7 +1302,7 @@ mod rendering {
         }
     }
 
-    fn table_window(cx: &mut HeadlessAppContext, focus_ring: bool) -> gpui_kit::AnyWindowHandle {
+    fn table_window(cx: &mut TestAppContext, focus_ring: bool) -> gpui_kit::AnyWindowHandle {
         cx.update(|cx| {
             Theme::change(ThemeMode::Light, None, cx);
             Theme::update(cx, |theme| theme.focus_ring = focus_ring);
@@ -1302,10 +1312,7 @@ mod rendering {
         })
     }
 
-    fn table_bounds(
-        cx: &mut HeadlessAppContext,
-        handle: gpui_kit::AnyWindowHandle,
-    ) -> Bounds<Pixels> {
+    fn table_bounds(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Bounds<Pixels> {
         cx.update_window(handle, |_, window, _| window.find("table").bounds())
             .unwrap()
     }

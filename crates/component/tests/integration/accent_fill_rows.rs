@@ -64,13 +64,14 @@ fn content_color(
     build: impl Fn(TextColor) -> AnyElement + 'static,
 ) -> Hsla {
     let color = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view({
+    let (_, mut cx) = cx.add_window_view({
         let color = color.clone();
         move |_, _| Harness {
             build: Box::new(build),
             color,
         }
     });
+    let cx = &mut cx;
     cx.update(|window, cx| window.draw(cx).clear(cx));
     if hovered {
         let content = cx

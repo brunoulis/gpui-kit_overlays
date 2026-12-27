@@ -418,6 +418,7 @@ impl IntoElement for TooltipPositioner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestBackgroundExecutorExt;
     use gpui::{point, size};
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -451,7 +452,9 @@ mod tests {
         }
 
         let measured = Rc::new(Cell::new(None));
-        let (harness, cx) = cx.add_window_view(|_, cx| Harness(cx.new(|_| TooltipOverlay::new())));
+        let (harness, mut cx) =
+            cx.add_window_view(|_, cx| Harness(cx.new(|_| TooltipOverlay::new())));
+        let cx = &mut cx;
         let overlay = cx.update(|_, cx| harness.read(cx).0.clone());
         cx.simulate_resize(size(px(500.), px(400.)));
         cx.run_until_parked();
@@ -532,7 +535,7 @@ mod tests {
     #[gpui::test]
     fn provider_owns_grace_switch_and_dismiss(cx: &mut gpui::TestAppContext) {
         let state = cx.update(|cx| cx.new(|_| TooltipOverlay::new()));
-        let cx = cx.add_empty_window();
+        let cx = &mut cx.add_empty_window();
         cx.update(|window, cx| {
             state.update(cx, |tooltip, cx| {
                 tooltip.had_recent_tooltip = true;
@@ -561,7 +564,8 @@ mod tests {
                 .install(cx)
         });
         // The delayed show updates the overlay in the window it was drawn in.
-        let (state, cx) = cx.add_window_view(|_, _| TooltipOverlay::new());
+        let (state, mut cx) = cx.add_window_view(|_, _| TooltipOverlay::new());
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let request = || {
             TooltipRequest::new(bounds(0., 0., 20., 20.), |_, cx| {
@@ -604,7 +608,7 @@ mod tests {
                 ..TooltipOverlay::new()
             })
         });
-        let cx = cx.add_empty_window();
+        let cx = &mut cx.add_empty_window();
         for had_recent_tooltip in [false, true] {
             cx.update(|window, cx| {
                 state.update(cx, |tooltip, cx| {

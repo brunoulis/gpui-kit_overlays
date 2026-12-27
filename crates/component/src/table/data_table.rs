@@ -1,9 +1,10 @@
 use crate::{
     ActiveTheme, Sizable, Size, ThemeStyled as _,
     actions::{
-        Cancel, ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp,
-        ExtendSelectionToFirst, ExtendSelectionToLast, ExtendSelectionUp, SelectDown, SelectFirst,
-        SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
+        Cancel, ExtendSelectionDown, ExtendSelectionLeft, ExtendSelectionPageDown,
+        ExtendSelectionPageUp, ExtendSelectionRight, ExtendSelectionToFirst, ExtendSelectionToLast,
+        ExtendSelectionUp, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
+        SelectPageUp, SelectPrevColumn, SelectUp,
     },
     input::SelectAll,
     scroll::ScrollbarMode,
@@ -30,6 +31,8 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
+        KeyBinding::new("shift-left", ExtendSelectionLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-right", ExtendSelectionRight, Some(CONTEXT)),
         KeyBinding::new("shift-home", ExtendSelectionToFirst, Some(CONTEXT)),
         KeyBinding::new("shift-end", ExtendSelectionToLast, Some(CONTEXT)),
         KeyBinding::new("shift-pageup", ExtendSelectionPageUp, Some(CONTEXT)),
@@ -120,6 +123,7 @@ pub struct DataTable<D: TableDelegate> {
     options: TableOptions,
     focus_ring_enabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
 }
 
 impl<D> DataTable<D>
@@ -133,12 +137,19 @@ where
             options: TableOptions::default(),
             focus_ring_enabled: true,
             accessibility_label: None,
+            accessibility_id: None,
         }
     }
 
     /// Sets the label exposed to accessibility clients, the table's name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -264,6 +275,7 @@ where
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             // The counts cover every row, not just the rendered ones, plus
             // the header row.
             .aria_row_count(rows_count + 1)
@@ -285,6 +297,8 @@ where
             .when(multiple, |this| {
                 this.on_action(window.listener_for(&self.state, TableState::action_extend_up))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_left))
+                    .on_action(window.listener_for(&self.state, TableState::action_extend_right))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_to_first))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_to_last))
                     .on_action(window.listener_for(&self.state, TableState::action_extend_page_up))
@@ -292,6 +306,7 @@ where
                         window.listener_for(&self.state, TableState::action_extend_page_down),
                     )
                     .on_action(window.listener_for(&self.state, TableState::action_select_all))
+                    .on_action(window.listener_for(&self.state, TableState::action_copy))
             })
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {
@@ -364,13 +379,13 @@ mod tests {
 
     /// Focuses the table and moves the selection with the keyboard, the way
     /// a user arriving with up/down sees the ring.
-    fn keyboard_focused_table(cx: &mut TestAppContext, focus_ring: bool) -> &mut VisualTestContext {
+    fn keyboard_focused_table(cx: &mut TestAppContext, focus_ring: bool) -> VisualTestContext {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(move |window, cx| FocusRingHarness {
+        let (view, mut cx) = cx.add_window_view(move |window, cx| FocusRingHarness {
             state: cx.new(|cx| TableState::new(RowsDelegate, window, cx)),
             focus_ring,
         });
-        let state = view.read_with(cx, |view, _| view.state.clone());
+        let state = view.read_with(&cx, |view, _| view.state.clone());
         cx.update(|window, cx| {
             let handle = state.focus_handle(cx);
             window.focus(&handle, cx);
@@ -426,12 +441,13 @@ mod tests {
     fn first_frame_builds_only_visible_header_columns(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let built = std::rc::Rc::new(std::cell::Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let built = built.clone();
             move |window, cx| {
                 WideHarness(cx.new(|cx| TableState::new(WideDelegate(built), window, cx)))
             }
         });
+        let cx = &mut cx;
         // The window draws its first frame while it is created.
         let mut first = built.get();
         if first == 0 {
@@ -469,11 +485,12 @@ mod tests {
             }
         }
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
             let state = cx.new(|cx| TableState::new(RowsDelegate, window, cx));
             let view = cx.new(|_| Form(state));
             crate::Root::new(view, window, cx)
         });
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
@@ -487,10 +504,11 @@ mod tests {
     #[gpui::test]
     fn test_data_table_builder(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (view, cx) = cx.add_window_view(|window, cx| FocusRingHarness {
+        let (view, mut cx) = cx.add_window_view(|window, cx| FocusRingHarness {
             state: cx.new(|cx| TableState::new(RowsDelegate, window, cx)),
             focus_ring: true,
         });
+        let cx = &mut cx;
         let state = view.read_with(cx, |view, _| view.state.clone());
         assert!(DataTable::new(&state).is_focus_ring_enabled());
 
@@ -519,7 +537,7 @@ mod tests {
 
     #[gpui::test]
     fn data_table_draws_the_focus_ring_by_default(cx: &mut TestAppContext) {
-        let cx = keyboard_focused_table(cx, true);
+        let cx = &mut keyboard_focused_table(cx, true);
         assert!(
             cx.debug_bounds("focus-ring").is_some(),
             "a keyboard-focused table draws its focus ring"
@@ -528,7 +546,7 @@ mod tests {
 
     #[gpui::test]
     fn data_table_focus_ring_can_be_turned_off(cx: &mut TestAppContext) {
-        let cx = keyboard_focused_table(cx, false);
+        let cx = &mut keyboard_focused_table(cx, false);
         assert!(
             cx.debug_bounds("focus-ring").is_none(),
             "`focus_ring(false)` must not draw a ring"

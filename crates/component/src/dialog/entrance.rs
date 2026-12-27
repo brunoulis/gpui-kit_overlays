@@ -138,11 +138,12 @@ mod tests {
     fn fade_slide_uses_resolved_bounds_and_keeps_the_surface_inside_the_window(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, _| SurfaceProbe {
+        let (view, mut cx) = cx.add_window_view(|_, _| SurfaceProbe {
             progress: 0.,
             requested_y: px(200.),
             clicks: 0,
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(400.), px(400.)));
         // Requested y=200 resolves to y=84 because the surface is 300px tall.
         for (requested_y, positions) in [

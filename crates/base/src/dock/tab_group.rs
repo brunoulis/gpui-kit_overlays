@@ -1097,7 +1097,7 @@ mod tests {
     #[gpui::test]
     fn selecting_another_tab_deactivates_then_activates(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.run_until_parked();
         drain_active(&log);
 
@@ -1112,7 +1112,7 @@ mod tests {
     #[gpui::test]
     fn the_context_snapshots_the_group_state(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
 
         let seen = cx.update(|_, cx| {
             group.update(cx, |group, cx| {
@@ -1133,7 +1133,7 @@ mod tests {
     #[gpui::test]
     fn a_hidden_displayed_panel_is_still_the_active_one(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.update(|_, cx| {
             panels[0].update(cx, |panel, cx| panel.set_visible(false, cx));
         });
@@ -1152,7 +1152,7 @@ mod tests {
     #[gpui::test]
     fn a_panel_dropped_from_the_group_is_never_told_it_went_inactive(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.run_until_parked();
         drain(&log);
 
@@ -1170,10 +1170,10 @@ mod tests {
     #[gpui::test]
     fn selecting_a_tab_that_is_not_there_changes_nothing(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.run_until_parked();
         drain_active(&log);
-        let events = record_events(&group, cx);
+        let events = record_events(&group, &mut cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| group.select_tab(5, window, cx));
@@ -1188,7 +1188,7 @@ mod tests {
     #[gpui::test]
     fn a_locked_group_can_be_neither_dragged_nor_dropped_into(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
@@ -1222,7 +1222,7 @@ mod tests {
     #[gpui::test]
     fn a_zoomed_group_takes_no_drops(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
@@ -1239,7 +1239,7 @@ mod tests {
     #[gpui::test]
     fn the_only_groups_last_visible_panel_cannot_be_dragged_out(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
@@ -1261,8 +1261,8 @@ mod tests {
     #[gpui::test]
     fn a_panel_from_another_group_lands_as_one_move(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
         let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
         cx.update(|_, cx| {
@@ -1279,10 +1279,10 @@ mod tests {
     #[gpui::test]
     fn dropping_a_panel_back_onto_its_own_group_is_ignored(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
+        let events = record_events(&group, &mut cx);
 
-        let panel = panel_id(&panels[0], cx);
+        let panel = panel_id(&panels[0], &cx);
         let drag = DragPanel::new(panel, group_node());
         cx.update(|_, cx| {
             group.update(cx, |group, cx| group.on_drop(&drag, None, true, cx));
@@ -1295,8 +1295,8 @@ mod tests {
     #[gpui::test]
     fn a_hovering_split_turns_a_drop_into_a_split(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
         let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
         cx.update(|_, cx| {
@@ -1321,8 +1321,8 @@ mod tests {
     #[gpui::test]
     fn a_tab_slot_overrides_the_hovering_split(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
         let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
         cx.update(|_, cx| {
@@ -1350,10 +1350,10 @@ mod tests {
     #[gpui::test]
     fn a_lone_panel_cannot_split_out_of_its_own_group(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
-        let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
+        let drag = DragPanel::new(panel_id(&panels[0], &cx), group_node());
         cx.update(|_, cx| {
             group.update(cx, |group, cx| {
                 group.sync_drop_placeholder(
@@ -1376,13 +1376,13 @@ mod tests {
     #[gpui::test]
     fn the_last_visible_panel_cannot_split_out_beside_hidden_ones(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.update(|_, cx| {
             panels[1].update(cx, |panel, cx| panel.set_visible(false, cx));
         });
-        let events = record_events(&group, cx);
+        let events = record_events(&group, &mut cx);
 
-        let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
+        let drag = DragPanel::new(panel_id(&panels[0], &cx), group_node());
         cx.update(|_, cx| {
             group.update(cx, |group, cx| {
                 group.sync_drop_placeholder(
@@ -1403,7 +1403,7 @@ mod tests {
     #[gpui::test]
     fn the_placeholder_replays_only_when_the_target_moves(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
         let bounds = content_bounds();
         let source = DropPlaceholderBounds::new(point(px(10.), px(10.)), size(px(96.), px(30.)));
 
@@ -1416,9 +1416,9 @@ mod tests {
             })
         };
 
-        let first = sync(Some(Placement::Left), cx);
-        let again = sync(Some(Placement::Left), cx);
-        let moved = sync(Some(Placement::Right), cx);
+        let first = sync(Some(Placement::Left), &mut cx);
+        let again = sync(Some(Placement::Left), &mut cx);
+        let moved = sync(Some(Placement::Right), &mut cx);
 
         assert_eq!(first.epoch(), 0);
         assert_eq!(first.from(), source, "the first run flies in from the drag");
@@ -1437,7 +1437,7 @@ mod tests {
     #[gpui::test]
     fn an_unchanged_drop_indicator_does_not_redraw(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
         let redraws = Rc::new(std::cell::Cell::new(0));
         let _subscription = cx.update(|_, cx| {
             let redraws = redraws.clone();
@@ -1453,11 +1453,11 @@ mod tests {
             });
         };
 
-        sync(Some(Placement::Left), 10., cx);
+        sync(Some(Placement::Left), 10., &mut cx);
         assert_eq!(redraws.get(), 1);
-        sync(Some(Placement::Left), 20., cx);
+        sync(Some(Placement::Left), 20., &mut cx);
         assert_eq!(redraws.get(), 1, "the pointer moved within the same zone");
-        sync(Some(Placement::Right), 30., cx);
+        sync(Some(Placement::Right), 30., &mut cx);
         assert_eq!(redraws.get(), 2, "the target moved");
     }
 
@@ -1466,7 +1466,7 @@ mod tests {
     #[gpui::test]
     fn the_indicator_is_withheld_when_no_drag_is_in_flight(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
 
         let (stored, published) = cx.update(|_, cx| {
             group.update(cx, |group, cx| {
@@ -1491,8 +1491,8 @@ mod tests {
     #[gpui::test]
     fn a_host_drag_reports_the_group_and_the_edge_it_resolved(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
         cx.update(|_, cx| {
             group.update(cx, |group, cx| {
@@ -1507,9 +1507,9 @@ mod tests {
     #[gpui::test]
     fn closing_asks_the_container_rather_than_editing_the_group(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
-        let panel = panel_id(&panels[1], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
+        let events = record_events(&group, &mut cx);
+        let panel = panel_id(&panels[1], &cx);
 
         cx.update(|_, cx| {
             group.update(cx, |group, cx| {
@@ -1531,8 +1531,8 @@ mod tests {
     #[gpui::test]
     fn zooming_toggles_and_tells_the_displayed_panel(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
+        let events = record_events(&group, &mut cx);
 
         cx.update(|window, cx| group.update(cx, |group, cx| group.toggle_zoom(window, cx)));
         cx.run_until_parked();
@@ -1559,7 +1559,8 @@ mod tests {
     /// tree is never asked to move anything.
     #[gpui::test]
     fn a_drag_over_a_locked_group_resolves_nothing(cx: &mut TestAppContext) {
-        let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
+        let (group, _calls, mut cx) = build_skinned_group(&["a", "b"], cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
                 group.set_constraints(
@@ -1584,9 +1585,9 @@ mod tests {
     #[gpui::test]
     fn a_group_the_container_sealed_shut_refuses_to_close(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
-        let panel = panel_id(&panels[0], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a", "b"], cx);
+        let events = record_events(&group, &mut cx);
+        let panel = panel_id(&panels[0], &cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
@@ -1612,7 +1613,7 @@ mod tests {
     #[gpui::test]
     fn the_only_groups_last_panel_is_not_closable(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a"], cx);
 
         cx.update(|window, cx| {
             group.update(cx, |group, cx| {
@@ -1637,7 +1638,7 @@ mod tests {
     #[gpui::test]
     fn an_emptiable_group_can_close_its_last_panel(cx: &mut TestAppContext) {
         let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a"], cx);
+        let (group, panels, mut cx) = build_group(&log, &["a"], cx);
         let panel = PanelId::from(panels[0].entity_id());
 
         let read = |constraints: TabGroupConstraints, cx: &mut VisualTestContext| {
@@ -1656,12 +1657,12 @@ mod tests {
             })
         };
 
-        let emptiable = read(TabGroupConstraints::in_split(true).emptiable(true), cx);
+        let emptiable = read(TabGroupConstraints::in_split(true).emptiable(true), &mut cx);
         let locked = read(
             TabGroupConstraints::in_split(true)
                 .emptiable(true)
                 .dock_locked(true),
-            cx,
+            &mut cx,
         );
 
         assert_eq!(emptiable, (true, true, false));
@@ -1675,7 +1676,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
+        let (group, _panels, mut cx) = build_group(&log, &["a", "b"], cx);
         cx.run_until_parked();
         assert_eq!(drain_active(&log), vec![("a", true)]);
 
@@ -1802,13 +1803,13 @@ mod tests {
     ) -> (
         Entity<TabGroup>,
         Rc<RefCell<Vec<&'static str>>>,
-        &'a mut VisualTestContext,
+        VisualTestContext,
     ) {
         let calls: Rc<RefCell<Vec<&'static str>>> = Rc::default();
         let renderer = Rc::new(RecordingRenderer {
             calls: calls.clone(),
         });
-        let (group, cx) = cx.add_window_view(|window, cx| {
+        let (group, mut cx) = cx.add_window_view(|window, cx| {
             TabGroup::new(NodeId::from_u64(1), window, cx).with_renderer(renderer)
         });
 
@@ -1858,7 +1859,8 @@ mod tests {
     /// calls, and in what order.
     #[gpui::test]
     fn the_renderer_composes_frame_then_tab_bar_then_content(cx: &mut TestAppContext) {
-        let (_group, calls, cx) = build_skinned_group(&["a"], cx);
+        let (_group, calls, mut cx) = build_skinned_group(&["a"], cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -1873,7 +1875,8 @@ mod tests {
     /// active panel, and never for both.
     #[gpui::test]
     fn an_empty_group_asks_the_renderer_for_its_empty_state(cx: &mut TestAppContext) {
-        let (_group, calls, cx) = build_skinned_group(&[], cx);
+        let (_group, calls, mut cx) = build_skinned_group(&[], cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -1888,7 +1891,8 @@ mod tests {
     /// which the skin — not base — decides.
     #[gpui::test]
     fn the_content_frame_is_what_a_drag_is_measured_against(cx: &mut TestAppContext) {
-        let (group, calls, cx) = build_skinned_group(&["a", "b"], cx);
+        let (group, calls, mut cx) = build_skinned_group(&["a", "b"], cx);
+        let cx = &mut cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         drag_from_the_tab_into_the_content(cx);
@@ -1915,7 +1919,8 @@ mod tests {
     /// apply, and clears the hover state behind it.
     #[gpui::test]
     fn dropping_on_the_content_frame_reports_the_move(cx: &mut TestAppContext) {
-        let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
+        let (group, _calls, mut cx) = build_skinned_group(&["a", "b"], cx);
+        let cx = &mut cx;
         let events = record_events(&group, cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
 

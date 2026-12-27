@@ -29,7 +29,7 @@ use gpui_base::{
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, Size,
+    ActiveTheme as _, ElementExt as _, IconName, Selectable as _, Sizable as _, Size,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     dock::{
         ClosePanel, PanelControl, PanelHandle, PanelStyle, PanelView, SkinShared, ToggleZoom,
@@ -37,7 +37,7 @@ use crate::{
     },
     h_flex,
     menu::{DropdownMenu as _, PopupMenu},
-    tab::{Tab, TabBar, TabVariant},
+    tab::{DRAG_PREVIEW_MAX_WIDTH, Tab, TabBar, TabVariant},
 };
 
 /// Names the tab bar's zoom button in the debug-bounds map, so a test can ask
@@ -63,9 +63,8 @@ const TITLE_SELECTOR: &str = "dock-tab-title";
 /// its placement.
 const DOCK_TOGGLE_SELECTOR: &str = "dock-toggle";
 
-/// The size the styled drag preview occupies, reported to base so a drop
-/// placeholder knows where to fly in from.
-const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.), px(30.));
+/// Debug-bounds selector for the drag preview, for tests.
+const DRAG_PREVIEW_SELECTOR: &str = "dock-drag-preview";
 
 /// The preview that follows the cursor while a panel is dragged.
 ///
@@ -73,25 +72,38 @@ const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.), px(30.))
 /// appearance half, reintroduced here.
 pub struct DragPanelPreview {
     panel: Arc<dyn gpui_base::dock::PanelView>,
+    drag: DragPanel,
 }
 
 impl Render for DragPanelPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drag = self.drag.clone();
+
+        // Measured around the preview, as its own children are laid out inside
+        // its border.
         div()
-            .id("drag-panel")
-            .cursor_grab()
-            .py_1()
-            .px_3()
-            .w_24()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .text_color(cx.theme().tab_foreground)
-            .bg(cx.theme().tokens.tab_active)
-            .opacity(0.75)
-            .child(panel_title(&self.panel, window, cx))
+            .on_prepaint(move |bounds, _, _| drag.set_preview_size(bounds.size))
+            .child(
+                div()
+                    .id("drag-panel")
+                    .debug_selector(|| DRAG_PREVIEW_SELECTOR.into())
+                    .cursor_grab()
+                    .py_1()
+                    .px_3()
+                    .max_w(DRAG_PREVIEW_MAX_WIDTH)
+                    .truncate()
+                    // GPUI draws the preview outside `Root`, which sets the
+                    // font of everything else in the window.
+                    .font_family(cx.theme().font_family.clone())
+                    .text_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .text_color(cx.theme().tab_foreground)
+                    .bg(cx.theme().tokens.tab_active)
+                    .opacity(0.75)
+                    .child(panel_title(&self.panel, window, cx)),
+            )
     }
 }
 
@@ -525,9 +537,9 @@ impl TabGroupSkin {
                             move |drag, offset, _, cx| {
                                 cx.stop_propagation();
                                 drag.set_drag_offset(offset);
-                                drag.set_preview_size(DRAG_PREVIEW_SIZE);
                                 cx.new(|_| DragPanelPreview {
                                     panel: panel.clone(),
+                                    drag: drag.clone(),
                                 })
                             }
                         })
@@ -701,8 +713,13 @@ impl TabGroupSkin {
                             .debug_selector(move || format!("{TAB_SELECTOR}-{ix}"))
                             .tab_bar_prefix(has_leading)
                             .map(|this| match handle.and_then(|handle| handle.tab_name(cx)) {
-                                Some(tab_name) => this.child(tab_name),
-                                None => this.child(panel_title(panel, window, cx)),
+                                Some(tab_name) => this.label(tab_name),
+                                // The title is an element, so the overflow
+                                // menu draws one of its own.
+                                None => this.child(panel_title(panel, window, cx)).menu_title({
+                                    let panel = panel.clone();
+                                    move |window, cx| panel_title(&panel, window, cx)
+                                }),
                             })
                             .when(can_close, |this| {
                                 let group = group.clone();
@@ -807,9 +824,9 @@ impl TabGroupSkin {
                                         move |drag, offset, _, cx| {
                                             cx.stop_propagation();
                                             drag.set_drag_offset(offset);
-                                            drag.set_preview_size(DRAG_PREVIEW_SIZE);
                                             cx.new(|_| DragPanelPreview {
                                                 panel: panel.clone(),
+                                                drag: drag.clone(),
                                             })
                                         }
                                     })
@@ -1080,6 +1097,7 @@ impl TabGroupRenderer for TabGroupSkin {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
     use std::{
         cell::{Cell, RefCell},
         sync::Arc,
@@ -1093,7 +1111,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        ElementExt as _,
         dock::{
             DockSkin, Panel, panel_handle,
             test_support::{HideableProbe, MeasuredProbe},
@@ -1175,17 +1192,13 @@ mod tests {
 
     fn recording_area(
         cx: &mut TestAppContext,
-    ) -> (
-        Entity<DockArea>,
-        Rc<RefCell<Recorded>>,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<DockArea>, Rc<RefCell<Recorded>>, VisualTestContext) {
         cx.update(|cx| {
             crate::init(cx);
         });
         let log = Rc::new(RefCell::new(Recorded::default()));
         let renderer = Rc::new(Recorder { log: log.clone() });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
         });
         (area, log, cx)
@@ -1196,7 +1209,8 @@ mod tests {
     /// `TabGroupContext::drag_panel` answers for any tab in range.
     #[gpui::test]
     fn the_last_group_in_a_dock_offers_no_drag(cx: &mut TestAppContext) {
-        let (area, log, cx) = recording_area(cx);
+        let (area, log, mut cx) = recording_area(cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx);
@@ -1216,7 +1230,8 @@ mod tests {
 
     #[gpui::test]
     fn a_group_beside_another_offers_a_drag(cx: &mut TestAppContext) {
-        let (area, log, cx) = recording_area(cx);
+        let (area, log, mut cx) = recording_area(cx);
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = DockLayout::h_split()
@@ -1370,10 +1385,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = DockLayout::tabs().panel_view(panel(cx), cx);
@@ -1491,10 +1507,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = layout(cx);
@@ -1589,10 +1606,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let layout = DockLayout::tabs()
@@ -1652,9 +1670,10 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (_, cx) = cx.add_window_view(|_, cx| Probe {
+        let (_, mut cx) = cx.add_window_view(|_, cx| Probe {
             focus_handle: cx.focus_handle(),
         });
+        let cx = &mut cx;
 
         cx.update(|window, cx| {
             let menu = panel_menu(PopupMenu::new(cx), None, false, false, true, window, cx);
@@ -1690,10 +1709,11 @@ mod tests {
         });
         let centre = Rc::new(Cell::new(px(0.)));
         let bottom = Rc::new(Cell::new(px(0.)));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let (centre_probe, bottom_probe) = (centre.clone(), bottom.clone());
         cx.update(|window, cx| {
@@ -1765,10 +1785,11 @@ mod tests {
             crate::init(cx);
         });
         let heights: Vec<Rc<Cell<Pixels>>> = (0..3).map(|_| Rc::new(Cell::new(px(0.)))).collect();
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let slots = heights.clone();
         let probes = cx.update(|window, cx| {
@@ -1861,10 +1882,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let panel = cx.update(|window, cx| {
             let panel = Probe::new(cx);
@@ -1902,10 +1924,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let panel = cx.update(|window, cx| {
             let panel = NoControlProbe::new(cx);
@@ -1948,10 +1971,11 @@ mod tests {
             crate::init(cx);
         });
         let height = Rc::new(Cell::new(px(0.)));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let measured = height.clone();
         cx.update(|window, cx| {
@@ -1988,10 +2012,11 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
         });
+        let cx = &mut cx;
 
         let panel = cx.update(|window, cx| {
             let panel = Probe::new(cx);
@@ -2059,10 +2084,11 @@ mod tests {
 
         let measure = |cx: &mut TestAppContext, chromeless: bool| -> Pixels {
             let height = Rc::new(Cell::new(px(0.)));
-            let (area, cx) = cx.add_window_view(|window, cx| {
+            let (area, mut cx) = cx.add_window_view(|window, cx| {
                 let skin = DockSkin::new(cx);
                 DockArea::new("skin", None, window, cx).with_renderer(skin)
             });
+            let cx = &mut cx;
             let measured = height.clone();
             cx.update(|window, cx| {
                 let panel: Arc<dyn gpui_base::dock::PanelView> = if chromeless {
@@ -2104,11 +2130,12 @@ mod tests {
             |cx: &mut TestAppContext, style: PanelStyle, count: usize, hide_rest: bool| {
                 let height = Rc::new(Cell::new(px(0.)));
                 let mut skin = None;
-                let (area, cx) = cx.add_window_view(|window, cx| {
+                let (area, mut cx) = cx.add_window_view(|window, cx| {
                     let this = DockSkin::new(cx);
                     skin = Some(this.clone());
                     DockArea::new("skin", None, window, cx).with_renderer(this)
                 });
+                let cx = &mut cx;
                 let measured = height.clone();
                 cx.update(|window, cx| {
                     skin.expect("built with the area")
@@ -2202,10 +2229,10 @@ mod tests {
         cx: &mut TestAppContext,
         closable: bool,
         enabled: bool,
-    ) -> &mut VisualTestContext {
+    ) -> VisualTestContext {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
@@ -2229,7 +2256,7 @@ mod tests {
 
     /// Whether the first tab drew a close button.
     fn drew_close_button(cx: &mut TestAppContext, closable: bool, enabled: bool) -> bool {
-        let cx = close_button_bar(cx, closable, enabled);
+        let cx = &mut close_button_bar(cx, closable, enabled);
         let button = cx.debug_bounds(CLOSE_BUTTON_SELECTOR);
         if enabled && closable {
             assert_eq!(
@@ -2269,7 +2296,7 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[gpui::test]
     fn a_close_button_is_named_for_assistive_technology(cx: &mut TestAppContext) {
-        let cx = close_button_bar(cx, true, true);
+        let cx = &mut close_button_bar(cx, true, true);
         let button = cx
             .update(|window, _| {
                 gpui_base::test_support::find(
@@ -2287,11 +2314,12 @@ mod tests {
     fn close_button_visibility_updates_after_the_skin_setting_changes(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
         });
+        let cx = &mut cx;
         let skin = skin.expect("skin constructed with the area");
         cx.update(|window, cx| {
             let panel = TabProbe::new(true, cx);
@@ -2325,11 +2353,11 @@ mod tests {
         Rc<DockSkin>,
         PanelId,
         Rc<Cell<bool>>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
@@ -2364,7 +2392,8 @@ mod tests {
 
     #[gpui::test]
     fn tab_bars_use_the_tab_variant_by_default(cx: &mut TestAppContext) {
-        let (_, skin, _, _, cx) = variant_bar(cx);
+        let (_, skin, _, _, mut cx) = variant_bar(cx);
+        let cx = &mut cx;
         assert_eq!(skin.shared().tab_variant(), TabVariant::Tab);
         let default = first_tab_height(cx);
         cx.update(|window, cx| {
@@ -2380,7 +2409,8 @@ mod tests {
 
     #[gpui::test]
     fn the_tab_variant_updates_an_open_dock(cx: &mut TestAppContext) {
-        let (_, skin, _, _, cx) = variant_bar(cx);
+        let (_, skin, _, _, mut cx) = variant_bar(cx);
+        let cx = &mut cx;
         let tab = first_tab_height(cx);
         for (variant, taller) in [(TabVariant::Underline, true), (TabVariant::Tab, false)] {
             cx.update(|_, cx| skin.set_tab_variant(variant, cx));
@@ -2402,7 +2432,8 @@ mod tests {
             TabVariant::Underline,
             TabVariant::Folder,
         ] {
-            let (area, skin, closable_id, activated, cx) = variant_bar(cx);
+            let (area, skin, closable_id, activated, mut cx) = variant_bar(cx);
+            let cx = &mut cx;
             cx.update(|window, cx| {
                 skin.set_tab_variant(variant, cx);
                 crate::test_redraw(window, cx);
@@ -2435,11 +2466,12 @@ mod tests {
     fn clicking_a_close_button_removes_only_that_tab(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
         });
+        let cx = &mut cx;
         cx.update(|_, cx| skin.unwrap().set_close_button_visible(true, cx));
 
         let (closable_id, filler_id, activated) = cx.update(|window, cx| {
@@ -2489,9 +2521,10 @@ mod tests {
     #[gpui::test]
     fn middle_click_closes_an_inactive_tab_without_a_close_button(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
 
         let (active_id, inactive_id, activated) = cx.update(|window, cx| {
             let active = panel_handle(TabProbe::new(false, cx));
@@ -2538,9 +2571,10 @@ mod tests {
     #[gpui::test]
     fn middle_click_closes_active_tab_and_activates_remaining_tab(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
 
         let (active_id, remaining_id, active_activated, remaining_activated) =
             cx.update(|window, cx| {
@@ -2591,9 +2625,10 @@ mod tests {
             crate::init(cx);
             cx.set_reduce_motion(false);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(300.), px(300.)));
         cx.update(|window, cx| {
             let layout = (0..8).fold(DockLayout::tabs(), |layout, _| {
@@ -2601,7 +2636,7 @@ mod tests {
             });
             area.update(cx, |area, cx| area.set_center(layout, window, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         // `debug_bounds` takes a `'static` selector.
@@ -2650,9 +2685,10 @@ mod tests {
     #[gpui::test]
     fn the_collapse_button_reports_the_toggle(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("toggle", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|window, cx| {
@@ -2700,9 +2736,10 @@ mod tests {
     #[gpui::test]
     fn opening_the_bottom_strip_reports_the_toggle(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("strip", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|window, cx| {
@@ -2739,10 +2776,10 @@ mod tests {
     fn collapsed_bottom_dock(
         cx: &mut TestAppContext,
         layouts: impl FnOnce(&mut App) -> (Option<DockLayout>, DockLayout),
-    ) -> (Entity<DockArea>, Rc<DockSkin>, &mut VisualTestContext) {
+    ) -> (Entity<DockArea>, Rc<DockSkin>, VisualTestContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("strip", None, window, cx).with_renderer(renderer)
@@ -2787,7 +2824,8 @@ mod tests {
     /// button.
     #[gpui::test]
     fn a_collapsed_strip_opens_without_the_toggle_button(cx: &mut TestAppContext) {
-        let (area, skin, cx) = collapsed_bottom_dock(cx, |cx| (None, probes(2, cx)));
+        let (area, skin, mut cx) = collapsed_bottom_dock(cx, |cx| (None, probes(2, cx)));
+        let cx = &mut cx;
         cx.update(|window, cx| {
             skin.set_toggle_button_visible(false, cx);
             crate::test_redraw(window, cx);
@@ -2805,12 +2843,13 @@ mod tests {
     /// each one reopens the dock, not only the group holding the toggle.
     #[gpui::test]
     fn every_group_on_a_collapsed_strip_opens_the_dock(cx: &mut TestAppContext) {
-        let (area, _skin, cx) = collapsed_bottom_dock(cx, |cx| {
+        let (area, _skin, mut cx) = collapsed_bottom_dock(cx, |cx| {
             let bottom = DockLayout::h_split()
                 .child(probes(2, cx), None)
                 .child(probes(3, cx), None);
             (None, bottom)
         });
+        let cx = &mut cx;
 
         // Only the right group has a third tab.
         let tab = cx
@@ -2825,7 +2864,8 @@ mod tests {
     /// whole row reopens the dock, and its toggle button still opens it once.
     #[gpui::test]
     fn a_collapsed_title_row_opens_the_dock(cx: &mut TestAppContext) {
-        let (area, skin, cx) = collapsed_bottom_dock(cx, |cx| (None, probes(1, cx)));
+        let (area, skin, mut cx) = collapsed_bottom_dock(cx, |cx| (None, probes(1, cx)));
+        let cx = &mut cx;
         cx.update(|window, cx| {
             skin.set_toggle_button_visible(false, cx);
             crate::test_redraw(window, cx);
@@ -2863,9 +2903,9 @@ mod tests {
     /// right one.
     fn title_rows_over_a_collapsed_strip(
         cx: &mut TestAppContext,
-    ) -> (Entity<DockArea>, PanelId, PanelId, &mut VisualTestContext) {
+    ) -> (Entity<DockArea>, PanelId, PanelId, VisualTestContext) {
         let mut ids = None;
-        let (area, _skin, cx) = collapsed_bottom_dock(cx, |cx| {
+        let (area, _skin, mut cx) = collapsed_bottom_dock(cx, |cx| {
             let center_left = panel_handle(Probe::new(cx));
             let bottom_right = panel_handle(Probe::new(cx));
             ids = Some((center_left.panel_id(cx), bottom_right.panel_id(cx)));
@@ -2902,7 +2942,8 @@ mod tests {
     /// dock, so the row takes no drop, as the strip's tabs do not.
     #[gpui::test]
     fn a_collapsed_title_row_takes_no_drop(cx: &mut TestAppContext) {
-        let (area, center_left, _, cx) = title_rows_over_a_collapsed_strip(cx);
+        let (area, center_left, _, mut cx) = title_rows_over_a_collapsed_strip(cx);
+        let cx = &mut cx;
         drag(
             cx,
             gpui::point(px(40.), px(15.)),
@@ -2914,7 +2955,8 @@ mod tests {
     /// A collapsed title row starts no drag, as the strip's tabs do not.
     #[gpui::test]
     fn a_collapsed_title_row_starts_no_drag(cx: &mut TestAppContext) {
-        let (area, _, bottom_right, cx) = title_rows_over_a_collapsed_strip(cx);
+        let (area, _, bottom_right, mut cx) = title_rows_over_a_collapsed_strip(cx);
+        let cx = &mut cx;
         drag(
             cx,
             gpui::point(px(440.), px(585.)),
@@ -2927,9 +2969,10 @@ mod tests {
     #[gpui::test]
     fn a_refused_toggle_is_not_reported(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("refuse", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|window, cx| {
             let layout = DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx);
@@ -2962,11 +3005,12 @@ mod tests {
     fn a_collapsed_group_draws_no_close_button_and_ignores_middle_click(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             let renderer = DockSkin::new(cx);
             skin = Some(renderer.clone());
             DockArea::new("skin", None, window, cx).with_renderer(renderer)
         });
+        let cx = &mut cx;
         cx.update(|_, cx| skin.unwrap().set_close_button_visible(true, cx));
         // Two closable panels so the group is draggable (not on its last
         // visible panel) and offers close buttons while open.
@@ -3023,9 +3067,10 @@ mod tests {
     #[gpui::test]
     fn a_tab_dropped_on_a_one_panel_title_row_joins_that_group(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
 
         let (left, right) = cx.update(|window, cx| {
@@ -3075,9 +3120,10 @@ mod tests {
     #[gpui::test]
     fn a_tab_dropped_on_the_empty_part_of_a_tab_strip_joins_that_group(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(800.), px(600.)));
 
         let (left, right) = cx.update(|window, cx| {
@@ -3161,9 +3207,10 @@ mod tests {
             crate::init(cx);
             gpui_base::LayoutDirection::Rtl.set_global(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("rtl-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(300.), px(300.)));
 
         let last = cx.update(|window, cx| {
@@ -3248,9 +3295,10 @@ mod tests {
             crate::init(cx);
             gpui_base::LayoutDirection::Rtl.set_global(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("rtl-wide-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(300.), px(300.)));
 
         let wide = cx.update(|window, cx| {
@@ -3266,7 +3314,7 @@ mod tests {
             area.update(cx, |area, cx| area.set_center(layout, window, cx));
             wide_id
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         // The right-to-left strip starts at its first tab, so the first
@@ -3279,7 +3327,7 @@ mod tests {
         cx.update(|window, cx| {
             area.update(cx, |area, cx| area.select_panel(wide, window, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         let tab = cx
@@ -3307,9 +3355,10 @@ mod tests {
             crate::init(cx);
             gpui_base::LayoutDirection::Rtl.set_global(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("rtl-wide-first", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(300.), px(300.)));
 
         cx.update(|window, cx| {
@@ -3359,9 +3408,10 @@ mod tests {
             crate::init(cx);
             gpui_base::LayoutDirection::Rtl.set_global(cx);
         });
-        let (area, cx) = cx.add_window_view(|window, cx| {
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
             DockArea::new("rtl-reveal-hidden", None, window, cx).with_renderer(DockSkin::new(cx))
         });
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(300.), px(300.)));
 
         cx.update(|window, cx| {
@@ -3411,5 +3461,216 @@ mod tests {
             width,
             "the selected tab, not another, is revealed from its start edge: {tab:?}"
         );
+    }
+
+    /// A panel that gives a plain name for its tab.
+    struct NamedProbe {
+        focus_handle: FocusHandle,
+    }
+
+    impl gpui_base::dock::Panel for NamedProbe {
+        fn panel_name(&self) -> &'static str {
+            "NamedProbe"
+        }
+    }
+
+    impl Panel for NamedProbe {
+        fn tab_name(&self, _: &App) -> Option<SharedString> {
+            Some("A tab name".into())
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for NamedProbe {}
+
+    impl Focusable for NamedProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for NamedProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// A panel whose title is an element that a test can find.
+    struct TitledProbe {
+        focus_handle: FocusHandle,
+    }
+
+    impl gpui_base::dock::Panel for TitledProbe {
+        fn panel_name(&self) -> &'static str {
+            "TitledProbe"
+        }
+    }
+
+    impl Panel for TitledProbe {
+        fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "title-element".into())
+                .child("A title")
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for TitledProbe {}
+
+    impl Focusable for TitledProbe {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TitledProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// Every row of the overflow menu shows its tab's title, whether the panel
+    /// gives a plain `tab_name` or only a title element.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_overflow_menu_shows_the_tab_titles(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(240.), px(400.)));
+        cx.update(|window, cx| {
+            let named = cx.new(|cx| NamedProbe {
+                focus_handle: cx.focus_handle(),
+            });
+            let layout = (0..6).fold(
+                DockLayout::tabs().panel_view(panel_handle(named), cx),
+                |layout, _| {
+                    let titled = cx.new(|cx| TitledProbe {
+                        focus_handle: cx.focus_handle(),
+                    });
+                    layout.panel_view(panel_handle(titled), cx)
+                },
+            );
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        });
+        // The menu button appears once the strip is measured.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                crate::test_redraw(window, cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+
+        let first = |role: gpui::Role, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                gpui_base::test_support::find_all(window, &[], &gpui::ElementId::from(0usize))
+                    .into_iter()
+                    .find(|item| item.role() == Some(role))
+                    .and_then(|item| item.label().map(str::to_string))
+            })
+        };
+        assert_eq!(first(gpui::Role::Tab, cx).as_deref(), Some("A tab name"));
+
+        let button = cx
+            .debug_bounds("tab-bar-menu")
+            .expect("the strip overflows, so its menu button shows");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        assert_eq!(
+            first(gpui::Role::MenuItem, cx).as_deref(),
+            Some("A tab name")
+        );
+        // The selector holds the last element painted under it, and the menu is
+        // painted after the strip.
+        let title = cx
+            .debug_bounds("title-element")
+            .expect("the title element is drawn");
+        assert!(
+            title.top() > button.bottom(),
+            "a panel with only a title element draws it in its row: {title:?}"
+        );
+    }
+
+    /// The drag preview is as wide as its title needs, up to its maximum.
+    #[gpui::test]
+    fn the_drag_preview_fits_its_title(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, mut cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+
+        let mut width_of = |title: &'static str| {
+            cx.update(|window, cx| {
+                let layout = DockLayout::tabs()
+                    .panel_view(panel_handle(WideProbe::new(title, cx)), cx)
+                    .panel_view(panel_handle(Probe::new(cx)), cx);
+                area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let from = gpui::point(px(20.), px(15.));
+            let to = gpui::point(px(200.), px(200.));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            let preview = cx
+                .debug_bounds(DRAG_PREVIEW_SELECTOR)
+                .expect("a dragged tab draws its preview");
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            preview.size.width
+        };
+
+        let short = width_of("Todo");
+        let long = width_of("Quarterly budget overview");
+        let endless = width_of(
+            "A title that is far longer than any drag preview should ever be allowed to grow",
+        );
+        assert!(short < long, "{short} {long}");
+        assert!(long < endless, "{long} {endless}");
+        assert_eq!(endless, px(256.));
+    }
+
+    /// Base takes the drop placeholder's starting rectangle from the preview,
+    /// so the preview reports the size it is drawn at.
+    #[gpui::test]
+    fn the_drag_preview_reports_its_drawn_size(cx: &mut TestAppContext) {
+        struct Host(Entity<DragPanelPreview>);
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                h_flex().items_start().child(self.0.clone())
+            }
+        }
+
+        let (area, _, mut cx) = recording_area(cx);
+        let cx = &mut cx;
+        let (panel, drag) = cx.update(|window, cx| {
+            let panel = panel_handle(WideProbe::new("Quarterly budget overview", cx));
+            let id = panel.panel_id(cx);
+            let layout = DockLayout::tabs().panel_view(panel.clone(), cx);
+            let node = area.update(cx, |area, cx| {
+                area.set_center(layout, window, cx);
+                area.layout(DockPlacement::Center)
+                    .and_then(|tree| tree.find_panel_node(id))
+                    .expect("the panel is in the center")
+            });
+            (panel, DragPanel::new(id, node))
+        });
+
+        let (_, mut cx) = cx.add_window_view(|_, cx| {
+            let drag = drag.clone();
+            Host(cx.new(|_| DragPanelPreview { panel, drag }))
+        });
+        let cx = &mut cx;
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+        let drawn = cx
+            .debug_bounds(DRAG_PREVIEW_SELECTOR)
+            .expect("the preview is drawn");
+        assert_eq!(drag.preview_size(), drawn.size);
     }
 }

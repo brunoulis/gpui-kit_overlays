@@ -1,4 +1,4 @@
-use crate::root::WindowState;
+use crate::root::{TooltipTriggerLifetime, WindowState};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -308,7 +308,7 @@ impl ComponentTooltip {
 
 #[derive(Default)]
 struct TooltipLifetime {
-    keep_alive: Rc<()>,
+    keep_alive: Rc<TooltipTriggerLifetime>,
     /// The trigger's bounds on the last frame it was painted, so a move
     /// under a resting pointer is visible without a hover change.
     last_bounds: Cell<Option<Bounds<Pixels>>>,
@@ -317,7 +317,7 @@ struct TooltipLifetime {
 #[derive(Default)]
 struct TooltipTrigger {
     id: Option<GlobalElementId>,
-    lifetime: Weak<()>,
+    lifetime: Weak<TooltipTriggerLifetime>,
     bounds: Bounds<Pixels>,
 }
 
@@ -401,7 +401,8 @@ pub(crate) trait ManagedTooltipExt:
                 }
                 if let Some(overlay) = WindowState::tooltip_overlay_for_trigger(
                     id,
-                    trigger.lifetime.clone(),
+                    bounds,
+                    &trigger.lifetime,
                     *hovered,
                     window,
                     cx,
@@ -445,6 +446,8 @@ impl<E: StatefulInteractiveElement + crate::ElementExt> ManagedTooltipExt for E 
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestBackgroundExecutorExt;
+    use gpui::TestForegroundExecutorExt;
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     use gpui::{
@@ -555,8 +558,11 @@ mod tests {
 
     /// Lets any show delay or grace period run out, then draws.
     fn wait(cx: &mut VisualTestContext) {
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
+        // The first second shows or hides it, the next one is for its transition.
+        for _ in 0..2 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked_with_frame();
+        }
         draw(cx);
     }
 
@@ -670,6 +676,30 @@ mod tests {
             wait(&mut cx);
             assert_tooltip_shown(&mut cx, shown);
         }
+    }
+
+    /// Escape dismisses a tooltip shown on hover, which WCAG 1.4.13 asks
+    /// for, and it stays away while the pointer rests on its trigger.
+    #[gpui::test]
+    fn escape_dismisses_the_tooltip_until_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (mut cx, _) = open(cx, false, Rc::new(Cell::new(0)));
+        let on_the_trigger = point(px(50.), px(25.));
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+
+        cx.simulate_keystrokes("escape");
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+        cx.simulate_mouse_move(point(px(60.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, false);
+
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        wait(&mut cx);
+        cx.simulate_mouse_move(on_the_trigger, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
     }
 
     #[gpui::test]
@@ -1150,7 +1180,7 @@ mod tests {
         let short = painted_width(&mut cx, 0);
 
         cx.simulate_mouse_move(point(px(350.), px(25.)), None, Default::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let start = painted_width(&mut cx, 1);
         cx.executor().advance_clock(SLIDE_DURATION / 2);
         let middle = painted_width(&mut cx, 1);
@@ -1191,7 +1221,7 @@ mod tests {
         let short = painted_width(&mut cx, 0);
 
         cx.simulate_mouse_move(point(px(350.), px(25.)), None, Default::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let start = painted_width(&mut cx, 1);
         wait(&mut cx);
         let long = painted_width(&mut cx, 1);
